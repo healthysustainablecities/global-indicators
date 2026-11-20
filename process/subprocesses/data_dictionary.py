@@ -609,6 +609,11 @@ DESTINATION_PHRASES = {
 
 # Cycling accessibility measure phrases, keyed by column infix
 MEASURE_PHRASES = {
+    'lts0_': (
+        'a route ridden entirely on separated cycling infrastructure '
+        '(cycle-only paths, or cycle tracks beside roads of up to 50 '
+        'km/h; "LTS 0"), with no dismounting'
+    ),
     'lts1_': (
         'a route composed entirely of lowest-stress links (Level of '
         'Traffic Stress 1, suitable for all ages and abilities)'
@@ -625,6 +630,11 @@ MEASURE_PHRASES = {
         'penalty)'
     ),
 }
+# regex alternation of the named measure infixes (longest first), for parsing
+# cycling variable names; the bare (danger-weighted) measure has no infix
+_MEASURE_INFIX_RE = '|'.join(
+    sorted((k for k in MEASURE_PHRASES if k), key=len, reverse=True),
+)
 
 # Urban heat vulnerability (Earth Engine) indicator phrases, after
 # Turner et al. (2025), 'Development and validation of the Global Urban
@@ -813,7 +823,7 @@ def _describe_cycling(variable):
             description += ' (population weighted)'
         return description
     match = re.fullmatch(
-        r'sp_cycle_(lts1_|safe_|ride_)?access_(.+)_(\d+)m',
+        rf'sp_cycle_({_MEASURE_INFIX_RE})?access_(.+)_(\d+)m',
         variable,
     )
     if match:
@@ -824,7 +834,7 @@ def _describe_cycling(variable):
             f'{measure}'
         )
     match = re.fullmatch(
-        r'sp_cycle_(lts1_|safe_|ride_)?nearest_node_(.+)',
+        rf'sp_cycle_({_MEASURE_INFIX_RE})?nearest_node_(.+)',
         variable,
     )
     if match:
@@ -834,7 +844,7 @@ def _describe_cycling(variable):
             f'{_nearest_phrase(match.group(2))}, using {measure}'
         )
     match = re.fullmatch(
-        r'(pop_)?pct_access_cycle_(lts1_|safe_|ride_)?(.+)_(\d+)m',
+        rf'(pop_)?pct_access_cycle_({_MEASURE_INFIX_RE})?(.+)_(\d+)m',
         variable,
     )
     if match:
@@ -848,7 +858,7 @@ def _describe_cycling(variable):
             description += ' (population weighted)'
         return description
     match = re.fullmatch(
-        r'(pop_)?avg_cycle_dist_(lts1_|safe_|ride_)?(.+)',
+        rf'(pop_)?avg_cycle_dist_({_MEASURE_INFIX_RE})?(.+)',
         variable,
     )
     if match:
@@ -1699,7 +1709,9 @@ def _reference_parameter_sections():
             'placeholder': '[network]',
             'description': (
                 'Cycling route stress measure, appearing as an optional '
-                'prefix on cycling variable names: "lts1_" for routes '
+                'prefix on cycling variable names: "lts0_" for routes '
+                'ridden entirely on separated cycling infrastructure; '
+                '"lts1_" for routes '
                 'composed entirely of lowest-stress Level of Traffic '
                 'Stress (LTS) 1 links (suitable for all ages and '
                 'abilities); "safe_" for fully low-stress routes on LTS '

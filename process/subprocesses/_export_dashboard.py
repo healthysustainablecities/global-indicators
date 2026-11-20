@@ -123,6 +123,14 @@ NETWORKS = {
 # the reports, which are English, so the translation lives here rather than
 # being pushed back into the pipeline's own vocabulary.
 NETWORK_ES = {
+    'lts0': {
+        'label': 'Sólo infraestructura ciclista segregada (LTS 0)',
+        'phrase': 'ciclista por infraestructura segregada',
+        'description': (
+            'geométrica, sólo vías y carriles bici segregados (LTS 1), '
+            'pedaleada de principio a fin'
+        ),
+    },
     'lts1': {
         'label': 'Ruta de bajo estrés (sólo LTS 1)',
         'phrase': 'ciclista de muy bajo estrés',
@@ -146,6 +154,7 @@ NETWORK_ES = {
 }
 # English phrases for the same, since MEASURES supplies only the long label
 NETWORK_EN_PHRASE = {
+    'lts0': 'cycling on separated infrastructure only',
     'lts1': 'very low stress cycling',
     'low_stress_ride': 'low-stress riding',
     'low_stress': 'low-stress cycling',
@@ -1945,7 +1954,13 @@ def analysis_rules(r):
     stress thresholds are properties of the region's analysis, not of any one
     indicator.
     """
-    from _cycling_lts_network import ADT_BY_GROUP, LTS_IMPED, cycling_config
+    from _cycling_lts_network import (
+        ADT_BY_GROUP,
+        ADT_GROUPS,
+        LTS_IMPED,
+        cycling_config,
+        load_adt_defaults,
+    )
 
     network = (r.config or {}).get('network') or {}
     # 'openstreetmap_query' is the current name for the OSMnx custom filter.
@@ -1966,12 +1981,24 @@ def analysis_rules(r):
     }
     cycling = cycling_config(r)
     if cycling is not None:
+        # the ADT the analysis assumed: the built-in groups with any region
+        # override of a whole group applied, plus per-class overrides if any
+        _, adt_overrides = load_adt_defaults((cycling or {}).get('traffic_volume'))
+        adt_by_group = dict(ADT_BY_GROUP)
+        adt_by_group.update(
+            {k: v for k, v in adt_overrides.items() if k in ADT_GROUPS},
+        )
         rules['cycling'] = {
-            'adt_by_group': dict(ADT_BY_GROUP),
+            'adt_by_group': adt_by_group,
             'lts_impedance': {str(k): v for k, v in LTS_IMPED.items()},
             'danger_weight': (cycling or {}).get('danger_weight'),
             'dismount_weight': (cycling or {}).get('dismount_weight'),
         }
+        class_overrides = {
+            k: v for k, v in adt_overrides.items() if k not in ADT_GROUPS
+        }
+        if class_overrides:
+            rules['cycling']['adt_overrides'] = class_overrides
     return rules
 
 

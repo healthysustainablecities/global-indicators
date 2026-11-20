@@ -10,7 +10,8 @@ impedance, section 2.2) and porting the prior R implementation.
 Columns added to ``edges``:
     bike_facility    text   cycling infrastructure class
     maxspeed_kmh     float  parsed / imputed speed limit (km/h)
-    adt              float  assumed average daily traffic (by road hierarchy)
+    adt              float  assumed average daily traffic (by road hierarchy; a region
+                            may override it -- ``cycling_indicators.traffic_volume``)
     lvl_traf_stress  int    Level of Traffic Stress, 1 (low) to 4 (high)
     lts_imped        float  forward LTS impedance (m): link (length*(imped-1)) + 'to'-node
     cost_dist        float  geometric reachability cost: length (ridable), length*dismount
@@ -68,7 +69,12 @@ PRIMARY = ['primary', 'primary_link']
 OFFROAD = ['cycleway', 'track', 'pedestrian', 'footway', 'path', 'corridor', 'steps']
 
 # Assumed average daily traffic (ADT) by road hierarchy, as full two-way volumes.
+# A region may override these (``cycling_indicators.traffic_volume``), by group or by
+# individual highway class; see ``load_adt_defaults``.  Only the classes in these three
+# groups carry an ADT the LTS rules read, so an override for any other class (primary,
+# trunk, ...) has no effect on the classification.
 ADT_BY_GROUP = {'local': 750.0, 'tertiary': 3000.0, 'secondary': 10000.0}
+ADT_GROUPS = {'local': LOCAL, 'tertiary': TERTIARY, 'secondary': SECONDARY}
 
 # Speed (km/h) at or below which a low-volume local street in mixed traffic is LTS 1
 # rather than LTS 2.  30 km/h is the manuscript/Mekuria-Furth-Nixon value and the
@@ -226,6 +232,15 @@ ONEWAY_TAG_KEYS = {
     'cycleway:both:oneway': 'cycleway_both_oneway',
 }
 
+# Cycling infrastructure that counts as separated for the strict ``lts0`` measure
+# (_cycling_accessibility.MEASURES): a cycle-only path (``bikepath``: highway=cycleway
+# with foot=no) or a cycle track beside a road (``separated_lane``: cycleway=track).
+# ``shared_path`` -- a cycleway without foot=no, or a footway/track signed for cycling
+# with no motor traffic -- is shared with pedestrians and deliberately excluded.  The
+# measure further requires LTS 1, so a cycle track counts only beside a road of up to
+# 50 km/h (assign_lts).
+SEPARATED_FACILITIES = ('bikepath', 'separated_lane')
+
 # Highway value priority (highest capacity first) for resolving list-like OSM tags
 # such as "['residential', 'service']" -> 'residential'.
 HIGHWAY_PRIORITY = [
@@ -277,6 +292,65 @@ def load_speed_defaults(speed_config):
             for k, v in speed_config['defaults'].items()
         })
     return defaults
+
+
+def _adt_value(key, value):
+    """A configured ADT as a non-negative float, or exit naming the bad entry."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = np.nan
+    if not np.isfinite(number) or number < 0:
+        sys.exit(
+            f"cycling_indicators.traffic_volume: ADT for '{key}' must be a "
+            f'non-negative number of vehicles per day (got {value!r}).',
+        )
+    return number
+
+
+def load_adt_defaults(adt_config):
+    """Assumed ADT per highway class, with any region overrides applied.
+
+    Returns ``(adt_by_highway, overrides)``.  ``adt_by_highway`` maps each highway class
+    to its assumed full two-way ADT; ``overrides`` is the validated mapping the region
+    configured (empty when it configured none, in which case ``adt_by_highway`` is
+    exactly the built-in ``ADT_BY_GROUP`` assumption).
+
+    ``cycling_indicators.traffic_volume`` may give a CSV (``defaults_csv``, columns
+    ``highway`` and ``default_adt``) and/or an inline ``defaults`` mapping; inline
+    entries are applied over the CSV.  A key is either a group of ``ADT_GROUPS``
+    (``local``, ``tertiary``, ``secondary``), which sets every class in the group, or a
+    single highway class, which wins over its group -- so ``tertiary: 4000`` sets
+    ``tertiary`` and ``tertiary_link``, and ``tertiary_link: 2000`` then sets the link
+    alone.  Classes the region does not mention keep the built-in assumption.
+    """
+    adt_config = adt_config or {}
+    overrides = {}
+    if adt_config.get('defaults_csv'):
+        df = pd.read_csv(_data_path(adt_config['defaults_csv']))
+        for key, value in zip(df['highway'], df['default_adt']):
+            key = str(key).strip().lower()
+            overrides[key] = _adt_value(key, value)
+    for key, value in (adt_config.get('defaults') or {}).items():
+        key = str(key).strip().lower()
+        overrides[key] = _adt_value(key, value)
+
+    groups = dict(ADT_BY_GROUP)
+    groups.update({k: v for k, v in overrides.items() if k in ADT_GROUPS})
+    adt_by_highway = {
+        cls: groups[group] for group, classes in ADT_GROUPS.items() for cls in classes
+    }
+    by_class = {k: v for k, v in overrides.items() if k not in ADT_GROUPS}
+    adt_by_highway.update(by_class)
+    read = {cls for classes in ADT_GROUPS.values() for cls in classes}
+    unused = sorted(set(by_class) - read)
+    if unused:
+        print(
+            f'  - WARNING: traffic_volume sets ADT for {unused}, which the LTS rules '
+            'do not read (only local, tertiary and secondary classes carry an ADT '
+            'threshold); these values have no effect on the classification.',
+        )
+    return adt_by_highway, overrides
 
 
 def _zone_matched_edges(r, tmp, zone):
@@ -557,8 +631,14 @@ def assign_speed(edges, defaults=None):
     return speed.fillna(default_speed).round()
 
 
-def assign_adt(highway):
-    """Assumed ADT by road hierarchy (NaN for classes without an assumption)."""
+def assign_adt(highway, adt_by_highway=None):
+    """Assumed ADT by road hierarchy (NaN for classes without an assumption).
+
+    ``adt_by_highway`` (from ``load_adt_defaults``) maps highway class -> ADT; without
+    it the built-in ``ADT_BY_GROUP`` assumption is used.
+    """
+    if adt_by_highway is not None:
+        return highway.map(adt_by_highway).astype('float64')
     adt = pd.Series(np.nan, index=highway.index)
     adt = adt.mask(highway.isin(LOCAL), ADT_BY_GROUP['local'])
     adt = adt.mask(highway.isin(TERTIARY), ADT_BY_GROUP['tertiary'])
@@ -590,13 +670,16 @@ def motor_restricted(series):
     return raw.map(_restricted).fillna(False).astype(bool)
 
 
-def apply_motor_restriction(edges, speed, adt):
+def apply_motor_restriction(edges, speed, adt, local_adt=None):
     """Lower speed/ADT on motor-restricted (local-access-only) edges.
 
     Such edges carry little or no through motor traffic, so they behave as low-stress
     local streets: speed is capped at ``MOTOR_LOCAL_SPEED_KMH`` (also filling a missing
-    speed) and ADT is set to the local floor.  Returns ``(speed, adt)``.
+    speed) and ADT is set to the local floor -- ``local_adt``, by default the built-in
+    ``ADT_BY_GROUP['local']`` (a region's ``traffic_volume`` ``local`` value where it
+    sets one).  Returns ``(speed, adt)``.
     """
+    local_adt = ADT_BY_GROUP['local'] if local_adt is None else float(local_adt)
     if 'motor_vehicle' not in edges.columns:
         return speed, adt
     mask = motor_restricted(edges['motor_vehicle']).to_numpy()
@@ -606,10 +689,29 @@ def apply_motor_restriction(edges, speed, adt):
     adt = adt.copy()
     capped = np.minimum(speed.fillna(MOTOR_LOCAL_SPEED_KMH), MOTOR_LOCAL_SPEED_KMH)
     speed.loc[mask] = capped.loc[mask]
-    local = pd.Series(ADT_BY_GROUP['local'], index=adt.index)
-    adt.loc[mask] = np.minimum(adt.fillna(ADT_BY_GROUP['local']), local).loc[mask]
+    local = pd.Series(local_adt, index=adt.index)
+    adt.loc[mask] = np.minimum(adt.fillna(local_adt), local).loc[mask]
     print(f'  - motor_vehicle restriction (local access): {int(mask.sum())} edges')
     return speed, adt
+
+
+def assign_region_adt(edges, adt_config=None):
+    """The region's assumed ADT, with the motor-restriction adjustment applied.
+
+    Combines ``load_adt_defaults`` (``cycling_indicators.traffic_volume``),
+    ``assign_adt`` and ``apply_motor_restriction`` as ``compute_cycling_lts`` applies
+    them, so diagnostics reproduce the pipeline.  Requires ``highway`` (resolved) and
+    ``maxspeed_kmh`` on ``edges``.  Returns ``(maxspeed_kmh, adt, overrides)``, where
+    ``overrides`` is empty when the region configured none.
+    """
+    adt_by_highway, overrides = load_adt_defaults(adt_config)
+    adt = assign_adt(edges['highway'], adt_by_highway if overrides else None)
+    # local-access-only edges (motor_vehicle=destination/private/no/...) behave as
+    # low-stress local streets: cap speed and ADT before LTS classification
+    speed, adt = apply_motor_restriction(
+        edges, edges['maxspeed_kmh'], adt, local_adt=overrides.get('local'),
+    )
+    return speed, adt, overrides
 
 
 def assign_lts(highway, facility, speed, adt, mixed_traffic_lts1_speed=None):
@@ -1288,12 +1390,15 @@ def compute_cycling_lts(r, config=None):
     edges['maxspeed_kmh'] = assign_speed(edges, defaults)
     if speed_config.get('zones'):
         edges = apply_speed_zones(r, edges, speed_config['zones'])
-    edges['adt'] = assign_adt(edges['highway'])
-    # local-access-only edges (motor_vehicle=destination/private/no/...) behave as
-    # low-stress local streets: cap speed and ADT before LTS classification
-    edges['maxspeed_kmh'], edges['adt'] = apply_motor_restriction(
-        edges, edges['maxspeed_kmh'], edges['adt'],
+    edges['maxspeed_kmh'], edges['adt'], adt_overrides = assign_region_adt(
+        edges, config.get('traffic_volume'),
     )
+    if adt_overrides:
+        print(
+            f'  - NOTE: assumed traffic volumes (ADT) overridden for this region: '
+            f'{adt_overrides}; results are not directly comparable with regions '
+            f'using the defaults {ADT_BY_GROUP}.',
+        )
     if mixed_traffic_lts1_speed != MIXED_TRAFFIC_LTS1_SPEED:
         print(
             '  - NOTE: LTS 1 mixed-traffic speed threshold set to '

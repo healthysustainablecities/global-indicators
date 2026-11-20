@@ -16,6 +16,7 @@ Each measure is a (routable sub-network, edge cost) pair; see `MEASURES` in
 
 | Key | Column infix | Routable sub-network | Cost |
 |---|---|---|---|
+| `lts0` | `lts0_` | separated cycling infrastructure only (`bike_facility` ∈ {`bikepath`, `separated_lane`}, LTS 1), **rideable only** (no dismount) | `cost_dist` (geometric) |
 | `lts1` | `lts1_` | LTS ≤ 1, rideable **or** walkable | `cost_dist` (geometric) |
 | `low_stress_ride` | `ride_` | LTS ≤ 2, **rideable only** (no dismount) | `cost_dist` (geometric) |
 | `low_stress` | `safe_` | LTS ≤ 2, rideable **or** walkable | `cost_dist` (geometric) |
@@ -23,6 +24,18 @@ Each measure is a (routable sub-network, edge cost) pair; see `MEASURES` in
 
 Which measures run is set per region by `cycling_indicators.contrasts` (default
 `[[low_stress, danger_weighted]]`); every measure named in a contrast is calculated.
+
+> **`lts0` ("LTS 0", optional, off by default).** The strictest measure: a route ridden
+> throughout on infrastructure separated from motor traffic — a cycle-only path
+> (`bikepath`: `highway=cycleway` with `foot=no`) or a cycle track beside a road
+> (`separated_lane`: `cycleway=track`) where that is LTS 1 (road ≤ 50 km/h). Shared
+> foot/cycle paths (`shared_path`), painted lanes and mixed traffic are excluded, and
+> the bike is never walked (footways, or against one-way streets). Road crossings at
+> network nodes are not tested separately. Note that a plain `highway=cycleway`
+> *without* `foot=no` classifies as `shared_path` and so is excluded: in cities where
+> cycleways are not tagged `foot=no`, LTS 0 access will be low for that reason. The set
+> is `SEPARATED_FACILITIES` in `_cycling_lts_network.py`. Enable with
+> `measures: [lts0]` or a contrast such as `[lts0, low_stress_ride]`.
 
 > **Terminology.** The user-facing name for `danger_weighted` is **"stress penalty"**. The
 > measure key, the column infix and the `danger_weight` constant keep their original names
@@ -34,7 +47,7 @@ Which measures run is set per region by `cycling_indicators.contrasts` (default
 
 - `cost_dist` — geometric length, except that walk-the-bike (`foot_dismount`) links are
   charged `length × dismount_weight` (**default 3.0**, ≈ walking a bike at 5 km/h against
-  riding at 15 km/h). Used by the three low-stress measures.
+  riding at 15 km/h). Used by the four low-stress measures.
 - `cost_lts` / `cost_lts_reverse` — `cost_dist` with LTS 3–4 rideable links additionally
   multiplied by `danger_weight` (default 1.25), plus the two-component LTS impedance
   (link term + directional unsignalised-intersection term). Used by `danger_weighted`.
@@ -55,6 +68,22 @@ cost / reverse cost. Against the flow of a one-way street, `contraflow` decides:
 | `dismount` (default) | The bike is walked: `length × dismount_weight`, as on a footway. Not usable under `low_stress_ride`, which must be ridden throughout. | Headline results |
 | `prohibit` | Not usable under any measure. | Strict sensitivity bound |
 | `permit` | As with the flow: one-way restrictions are ignored. | Reproduces results from before one-way streets were accounted for, exactly |
+
+`contraflow` is one switch, but it acts differently on the two kinds of measure. The
+no-dismount measures (`low_stress_ride`, `lts0`) route on `cost_ride_*`, which has no
+arc against the flow under both `dismount` and `prohibit`, so they never walk against a
+one-way street. The dismount measures (`lts1`, `low_stress`, `danger_weighted`) route on
+`cost_dist_*` / `cost_lts_*`:
+
+| `contraflow` | No-dismount measures | Dismount measures |
+|---|---|---|
+| `dismount` | no arc against the flow | walked against the flow |
+| `prohibit` | no arc | no arc (footway dismount still allowed) |
+| `permit` | ridden against the flow | ridden against the flow |
+
+To disallow walking the bike against one-way streets in the measures that otherwise
+allow dismount, set `contraflow: prohibit`. This applies to all three dismount measures
+together; footways stay walkable.
 
 A street is one-way for cycling where OpenStreetMap tags it `oneway` (roundabouts
 included) and does not record contraflow cycling: `oneway:bicycle=no`, the
@@ -182,11 +211,26 @@ cycling_indicators:
   #                                               # Moves streets between LTS 1 and 2, so
   #                                               # only the lts1 measure can change --
   #                                               # low_stress (LTS <= 2) cannot.
+  # Optional overrides of the assumed average daily traffic (ADT, full two-way
+  # vehicles/day) by road class.  Defaults: local 750 (residential, road,
+  # unclassified, living_street, service), tertiary 3000 (tertiary, tertiary_link),
+  # secondary 10000 (secondary, secondary_link).  A group key sets every class in
+  # it; a highway-class key wins over its group.  Only these classes carry an ADT
+  # the LTS rules read (other classes are warned about and have no effect).  The
+  # `local` value is also the floor applied to motor-restricted streets.  Not
+  # directly comparable with regions on the defaults: record in provenance.
+  # traffic_volume:
+  #   defaults:
+  #     local: 750
+  #     residential: 1500                         # class beats group
+  #   # defaults_csv: MyCity/adt_defaults.csv     # columns: highway, default_adt
+  #                                               # (inline defaults apply on top)
   distances: [2000, 5000]                         # catchment thresholds (m)
   # Accessibility measure contrasts: ordered pairs of measures calculated and
   # juxtaposed in the validation report (first pair = headline; later pairs render
-  # below it as alternative contrasts).  Available measures: lts1 (fully LTS 1
-  # routes, geometric distance), low_stress (fully LTS 1-2 routes, geometric
+  # below it as alternative contrasts).  Available measures: lts0 (ridden
+  # throughout on separated cycle paths/tracks only, LTS 1 -- "LTS 0"), lts1
+  # (fully LTS 1 routes, geometric distance), low_stress (fully LTS 1-2 routes, geometric
   # distance; the established headline), low_stress_ride (as low_stress but ridden
   # throughout -- links the rider would have to dismount and walk are excluded),
   # danger_weighted (all streets routable, higher-stress length penalised).  Every
@@ -197,6 +241,11 @@ cycling_indicators:
     - [lts1, low_stress]                          # LTS-1-only sensitivity contrast
     - [low_stress_ride, low_stress]               # with/without-dismount sensitivity;
                                                   # also derives the dmgap_ columns
+  # measures: [lts0]                              # extra measures without a contrast
+  # contraflow: dismount                          # dismount (default) | prohibit |
+  #                                               # permit; prohibit also stops walking
+  #                                               # against one-way streets in the
+  #                                               # dismount measures (see above)
   dismount_priority: true                         # rank the walked links by the
                                                   # population whose nearest-destination
                                                   # route depends on them, into
@@ -433,10 +482,10 @@ them; either order gives the same result, and whichever runs second reuses the l
 |---|---|---|
 | `bike_facility` | text | cycling infrastructure class (bikepath / shared_path / separated_lane / simple_lane / shared_street / no lane/track/path) |
 | `maxspeed_kmh` | float | parsed / imputed speed limit (km/h) |
-| `adt` | float | assumed average daily traffic by road hierarchy |
+| `adt` | float | assumed average daily traffic by road hierarchy (region overrides: `traffic_volume`) |
 | `lvl_traf_stress` | int | Level of Traffic Stress, 1 (low) – 4 (high) |
 | `lts_imped` | float | forward LTS impedance (m): link term + `to`-node intersection penalty |
-| `cost_dist` | float | geometric cost: `length`, or `length × dismount_weight` on walked links. Cost for the `lts1`, `low_stress_ride` and `low_stress` measures |
+| `cost_dist` | float | geometric cost: `length`, or `length × dismount_weight` on walked links. Cost for the `lts1` and `low_stress` measures; `cost_ride_*` (the same, with no arc against one-way streets) for `lts0` and `low_stress_ride` |
 | `cost_lts` | float | forward stress-penalty cost = `cost_dist`, with LTS 3–4 rideable links × `danger_weight`, + `lts_imped` |
 | `cost_lts_reverse` | float | as `cost_lts` but with the `from`-node intersection penalty |
 | `bike_permitted` | bool | whether cycling is permitted on the edge |
@@ -466,7 +515,7 @@ them; either order gives the same result, and whichever runs second reuses the l
 
 **`sample_points_cycling`** (added by `_cycling_accessibility`): `point_id`, `grid_id`,
 `edge_ogc_fid`, `geom`, plus one column set per configured *measure* (column infix:
-`lts1_` fully LTS 1, `ride_` fully LTS ≤ 2 ridden throughout, `safe_` fully LTS ≤ 2
+`lts0_` separated infrastructure only, ridden throughout, `lts1_` fully LTS 1, `ride_` fully LTS ≤ 2 ridden throughout, `safe_` fully LTS ≤ 2
 including footway dismount, none for danger-weighted), destination spec
 `<name>` and threshold `<d>`:
 
@@ -497,10 +546,10 @@ type, no extra routing). Scores rank candidate infrastructure locations; they ar
 additive across links, since one route may walk several.
 
 **Grid summary** (added by `calc_cycling_indicators`):
-`pct_access_cycle_[lts1_|ride_|safe_|dmgap_]<name>_<d>m` and
-`pct_access_cycle_[lts1_|ride_|safe_|dmgap_]all_<variant>_<d>m` (grid-cell % with access;
+`pct_access_cycle_[lts0_|lts1_|ride_|safe_|dmgap_]<name>_<d>m` and
+`pct_access_cycle_[lts0_|lts1_|ride_|safe_|dmgap_]all_<variant>_<d>m` (grid-cell % with access;
 for `dmgap_`, % whose access depends on dismounting),
-`avg_cycle_dist_[lts1_|ride_|safe_]<name>` (grid-cell mean distance, m) and
+`avg_cycle_dist_[lts0_|lts1_|ride_|safe_]<name>` (grid-cell mean distance, m) and
 `avg_cycle_extra_dmgap_<name>` (grid-cell mean extra distance to ride around the walked
 links, m).
 
@@ -521,9 +570,15 @@ grid/city columns, and `sample_points_cycling` to the region GeoPackage.
 - `classify_cycleway(edges)` → `(highway, bike_facility)` (ports R `createCycleway`).
 - `load_speed_defaults(speed_config)` — CSV / inline mapping **layered over** the built-in
   global table (so classes a region omits still get a speed instead of falling to LTS 4).
-- `assign_speed(edges, defaults)`, `assign_adt(highway)`,
-  `assign_lts(highway, facility, speed, adt)` — LTS Table 1 cascade.
-- `motor_restricted(series)` / `apply_motor_restriction(edges, speed, adt)` — edges whose
+- `load_adt_defaults(adt_config)` → `(adt_by_highway, overrides)` — the assumed ADT per
+  highway class with the region's `traffic_volume` overrides (group keys, then class
+  keys) applied; `overrides` is empty when none are configured.
+- `assign_speed(edges, defaults)`, `assign_adt(highway, adt_by_highway=None)` (built-in
+  `ADT_BY_GROUP` when `None`), `assign_lts(highway, facility, speed, adt)` — LTS Table 1
+  cascade. `assign_region_adt(edges, adt_config)` combines the ADT steps (overrides,
+  `assign_adt`, `apply_motor_restriction`) exactly as `compute_cycling_lts` does, for
+  diagnostics.
+- `motor_restricted(series)` / `apply_motor_restriction(edges, speed, adt, local_adt=None)` — edges whose
   `motor_vehicle` tag bars general through-traffic (`destination`, `no`, `private`, …) are
   treated as low-stress local streets (speed capped at 30 km/h, ADT to the local floor).
 - `assign_bike_permitted(edges, no_cycle)` — an explicit `bicycle ∈ {yes, designated,

@@ -9,7 +9,8 @@ the destination-node lookup engine (``setup_sp.build_dest_node_lookup`` /
 
 Accessibility is calculated for a configurable set of *measures* (see ``MEASURES``),
 each defining a routable subgraph and cost: a strict low-stress measure (fully
-LTS <= 2 routes, geometric distance), an optional stricter LTS-1-only variant, and a
+LTS <= 2 routes, geometric distance), optional stricter LTS-1-only and "LTS 0"
+(separated cycling infrastructure, ridden throughout) variants, and a
 danger-weighted measure (all streets routable, higher-stress length penalised).  Which
 measures run is driven by ``cycling_indicators.contrasts`` — ordered measure pairs the
 validation report juxtaposes (default: low_stress vs danger_weighted) — plus any
@@ -18,8 +19,8 @@ extras listed under ``cycling_indicators.measures``.
 A configurable list of destination "specs" is analysed (default: fresh food, public open
 space and public transport, each in a stricter and a less-strict / pooled variant), plus
 a composite "all categories" indicator per variant.  Writes, per sample point and
-measure, to the ``sample_points_cycling`` table (measure column infixes: ``lts1_``,
-``safe_`` for LTS <= 2, none for danger-weighted):
+measure, to the ``sample_points_cycling`` table (measure column infixes: ``lts0_``,
+``lts1_``, ``ride_``, ``safe_`` for LTS <= 2, none for danger-weighted):
     sp_cycle_<infix>nearest_node_<name>       distance (m) to the nearest destination
     sp_cycle_<infix>access_<name>_<d>m        binary access within d metres (1 / 0)
     sp_cycle_<infix>access_all_<variant>_<d>m composite: all of a variant's categories
@@ -66,7 +67,7 @@ from _accessibility_spec import (  # noqa: F401
     sample_point_access,
     usable_destination_specs,
 )
-from _cycling_lts_network import cycling_config
+from _cycling_lts_network import SEPARATED_FACILITIES, cycling_config
 from script_running_log import script_running_log
 from setup_sp import (
     _dist_from_lookup,
@@ -90,6 +91,13 @@ SAFE_WHERE = 'lvl_traf_stress <= 2 AND (bike_permitted OR foot_dismount)'
 # exactly the rideable low-stress network.  Its cost differs from the geometric one
 # only on one-way streets, which cannot be *ridden* against the flow (RIDE_COST).
 RIDE_SAFE_WHERE = 'lvl_traf_stress <= 2 AND bike_permitted'
+# the strict lts0 measure: ridden throughout on separated cycling infrastructure only
+# (_cycling_lts_network.SEPARATED_FACILITIES), and only where that is LTS 1
+SEPARATED_WHERE = (
+    'lvl_traf_stress <= 1 AND bike_permitted AND bike_facility IN ('
+    + ', '.join(f"'{f}'" for f in SEPARATED_FACILITIES)
+    + ')'
+)
 
 # Which trip the distance describes, now that one-way streets make the two differ
 # (``cycling_indicators.trip_direction``): 'outbound' is origin -> destination (the
@@ -120,6 +128,11 @@ TRIP_DIRECTION_DEFAULT = 'outbound'
 #     infrastructure would do the most work (see the dmgap_ columns below).
 #   * lts1 (optional stricter sensitivity variant): as low_stress but the route must
 #     stay entirely on LTS 1 (all-ages-and-abilities) links.
+#   * lts0 (optional strictest variant, "LTS 0"): the route must be *ridden*
+#     throughout on separated cycling infrastructure -- a cycle-only path or a cycle
+#     track beside a road of up to 50 km/h (``SEPARATED_FACILITIES``, LTS 1).  No
+#     dismount, no shared foot/cycle paths, no mixed traffic; road crossings at the
+#     network's nodes are not themselves tested.
 #   * danger_weighted (benefit-of-the-doubt secondary): reachable within the
 #     *danger-weighted* band over the full routable network on the stress penalty
 #     cost (LTS 3-4 usable at a proportionate penalty).
@@ -136,6 +149,18 @@ TRIP_DIRECTION_DEFAULT = 'outbound'
 #
 # ``label``/``short`` are the display names used by the validation report.
 MEASURES = {
+    'lts0': {
+        'infix': 'lts0_',
+        'cost': RIDE_COST[0],
+        'reverse_cost': RIDE_COST[1],
+        'where': SEPARATED_WHERE,
+        'label': 'Separated cycle infrastructure only (LTS 0)',
+        'short': 'LS0',
+        'description': (
+            'geometric, separated cycle paths/tracks only (LTS 1), ridden '
+            'throughout (no dismount)'
+        ),
+    },
     'lts1': {
         'infix': 'lts1_',
         'cost': DIST_COST[0],
@@ -177,7 +202,9 @@ MEASURES = {
     },
 }
 # canonical presentation/aggregation order: strictest to most permissive
-MEASURE_ORDER = ['lts1', 'low_stress_ride', 'low_stress', 'danger_weighted']
+MEASURE_ORDER = [
+    'lts0', 'lts1', 'low_stress_ride', 'low_stress', 'danger_weighted',
+]
 # measure pairs whose paired per-sample-point contrast is derived automatically
 # whenever both members are computed: (no-dismount variant, dismount-allowing base)
 DISMOUNT_PAIR = ('low_stress_ride', 'low_stress')

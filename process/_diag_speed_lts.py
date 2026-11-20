@@ -92,9 +92,8 @@ def main():
     edges['maxspeed_kmh'] = lts.assign_speed(edges, defaults)
     if speed_config.get('zones'):
         edges = lts.apply_speed_zones(r, edges, speed_config['zones'])
-    edges['adt'] = lts.assign_adt(edges['highway'])
-    edges['maxspeed_kmh'], edges['adt'] = lts.apply_motor_restriction(
-        edges, edges['maxspeed_kmh'], edges['adt'],
+    edges['maxspeed_kmh'], edges['adt'], _ = lts.assign_region_adt(
+        edges, config.get('traffic_volume'),
     )
     lts1_speed = float(
         (config.get('lts_rules') or {}).get(

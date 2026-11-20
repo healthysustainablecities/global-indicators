@@ -4033,6 +4033,173 @@ series:
         self.assertNotIn('osm_x_line', without)
         self.assertIn('NULL::bigint AS oneway_from', without)
 
+    def test_0_69_cycling_adt_overrides(self):
+        """Assumed ADT can be overridden by road group or class; default unchanged."""
+        import pandas as pd
+
+        sys.modules.setdefault('ghsci', sys.modules['subprocesses.ghsci'])
+        import _cycling_lts_network as lts
+
+        highway = pd.Series(
+            [
+                'residential', 'service', 'tertiary', 'tertiary_link',
+                'secondary', 'primary', 'footway',
+            ],
+        )
+        # no configuration: exactly the built-in assumption
+        for config in (None, {}, {'defaults': {}}):
+            by_highway, overrides = lts.load_adt_defaults(config)
+            self.assertEqual(overrides, {})
+            pd.testing.assert_series_equal(
+                lts.assign_adt(highway, by_highway),
+                lts.assign_adt(highway),
+            )
+        default = lts.assign_adt(highway)
+        self.assertEqual(
+            default.tolist()[:5], [750.0, 750.0, 3000.0, 3000.0, 10000.0],
+        )
+        self.assertTrue(default.iloc[5:].isna().all())
+
+        # a group key sets the whole group; a class key wins over its group
+        by_highway, overrides = lts.load_adt_defaults(
+            {
+                'defaults': {
+                    'Local': 500,
+                    'residential': '1500',
+                    'tertiary': 4000,
+                    'tertiary_link': 2000,
+                },
+            },
+        )
+        self.assertEqual(overrides['local'], 500.0)
+        adt = lts.assign_adt(highway, by_highway)
+        self.assertEqual(
+            adt.tolist()[:5], [1500.0, 500.0, 4000.0, 2000.0, 10000.0],
+        )
+        self.assertTrue(adt.iloc[5:].isna().all())
+        self.assertEqual(by_highway['living_street'], 500.0)
+
+        # bad values stop the run
+        for bad in (-1, 'lots', None):
+            with self.assertRaises(SystemExit):
+                lts.load_adt_defaults({'defaults': {'residential': bad}})
+
+        # the override reaches the classification: a 40 km/h residential street
+        # without a bike lane is LTS 2 at 750 or 1500 vehicles/day, LTS 3 at 2500
+        street = pd.Series(['residential'])
+        facility = pd.Series(['no lane/track/path'])
+        speed = pd.Series([40.0])
+        for volume, expected in ((None, 2), (1500, 2), (2500, 3)):
+            config = (
+                None if volume is None
+                else {'defaults': {'residential': volume}}
+            )
+            by_highway, overrides = lts.load_adt_defaults(config)
+            adt = lts.assign_adt(street, by_highway if overrides else None)
+            self.assertEqual(
+                lts.assign_lts(street, facility, speed, adt).tolist(),
+                [expected],
+            )
+
+        # the motor-restriction floor follows a configured local value
+        edges = pd.DataFrame(
+            {
+                'highway': ['tertiary', 'tertiary'],
+                'maxspeed_kmh': [50.0, 50.0],
+                'motor_vehicle': ['destination', None],
+            },
+        )
+        speed, adt, _ = lts.assign_region_adt(edges)
+        self.assertEqual(adt.tolist(), [750.0, 3000.0])
+        self.assertEqual(speed.tolist(), [30.0, 50.0])
+        _, adt, _ = lts.assign_region_adt(
+            edges, {'defaults': {'local': 400}},
+        )
+        self.assertEqual(adt.tolist(), [400.0, 3000.0])
+
+    def test_0_70_cycling_lts0_measure(self):
+        """LTS 0 routes only separated, LTS 1, ridable links, never walked; opt-in."""
+        import sqlite3
+
+        sys.modules.setdefault('ghsci', sys.modules['subprocesses.ghsci'])
+        import _cycling_accessibility as ca
+
+        measure = ca.MEASURES['lts0']
+        self.assertEqual(measure['infix'], 'lts0_')
+        # the ridden-throughout costs: no arc against a one-way street, in every
+        # contraflow mode but permit (test_0_63)
+        self.assertEqual(
+            (measure['cost'], measure['reverse_cost']), ca.RIDE_COST,
+        )
+        self.assertEqual(ca.MEASURE_ORDER[0], 'lts0')
+
+        # off unless configured; ordered strictest first when it is
+        self.assertNotIn('lts0', ca.resolve_measures({}))
+        self.assertEqual(
+            ca.resolve_measures({'measures': ['lts0']}),
+            ['lts0', 'low_stress', 'danger_weighted'],
+        )
+        self.assertEqual(
+            ca.resolve_measures({'contrasts': [['lts0', 'low_stress_ride']]}),
+            ['lts0', 'low_stress_ride'],
+        )
+
+        # evaluate the sub-network filter as SQL over a handful of links
+        rows = [
+            # (id, facility, LTS, bike_permitted, foot_dismount, expected)
+            (1, 'bikepath', 1, 1, 0, True),
+            (2, 'separated_lane', 1, 1, 0, True),
+            (3, 'separated_lane', 2, 1, 0, False),  # track beside a 60 km/h road
+            (4, 'shared_path', 1, 1, 0, False),  # shared with pedestrians
+            (5, 'simple_lane', 1, 1, 0, False),  # painted lane
+            (6, 'no lane/track/path', 1, 1, 0, False),  # quiet street
+            (7, 'no lane/track/path', 1, 0, 1, False),  # footway: walked
+            (8, 'bikepath', 1, 0, 0, False),  # riding barred
+        ]
+        db = sqlite3.connect(':memory:')
+        db.execute(
+            'CREATE TABLE edges (id int, bike_facility text, '
+            'lvl_traf_stress int, bike_permitted int, foot_dismount int)',
+        )
+        db.executemany(
+            'INSERT INTO edges VALUES (?, ?, ?, ?, ?)',
+            [row[:5] for row in rows],
+        )
+
+        def select(where):
+            return {
+                row[0]
+                for row in db.execute(f'SELECT id FROM edges WHERE {where}')
+            }
+
+        selected = select(measure['where'])
+        self.assertEqual(selected, {row[0] for row in rows if row[5]})
+        # every LTS 0 link is also in the low-stress ridden sub-network
+        self.assertTrue(
+            selected <= select(ca.MEASURES['low_stress_ride']['where']),
+        )
+        db.close()
+
+    def test_0_71_cycling_lts0_data_dictionary(self):
+        """LTS 0 columns are described as such, and existing measures as before."""
+        import data_dictionary as dd
+
+        cases = {
+            'pct_access_cycle_lts0_fresh_food_market_2000m': 'separated cycling',
+            'pop_avg_cycle_dist_lts0_fresh_food_market': 'separated cycling',
+            'sp_cycle_lts0_access_fresh_food_market_2000m': 'separated cycling',
+            'sp_cycle_lts0_nearest_node_fresh_food_market': 'separated cycling',
+            'pct_access_cycle_lts1_fresh_food_market_2000m': 'lowest-stress',
+            'pct_access_cycle_ride_fresh_food_market_2000m': 'ridden',
+            'pct_access_cycle_safe_fresh_food_market_2000m': 'fully low-stress',
+            'pct_access_cycle_fresh_food_market_2000m': 'danger-weighted',
+        }
+        for variable, phrase in cases.items():
+            with self.subTest(variable=variable):
+                _, description = dd.describe_variable(variable)
+                self.assertIn(phrase, description)
+                self.assertNotIn('lts0', description)
+
     def test_0_40_wampi_reproduces_published(self):
         """The weighted Adjusted MPI reproduces Mazziotta & Pareto (2022).
 
