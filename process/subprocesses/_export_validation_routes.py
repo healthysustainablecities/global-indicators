@@ -146,8 +146,12 @@ def sample_points(r, n_points, seed):
                    g.grid_id, COALESCE(g.pop_est, 0) AS pop_est
             FROM urban_sample_points p
             JOIN {grid} g ON ST_Intersects(g.geom, p.geom)
-            WHERE p.n1 IS NOT NULL""",
+            WHERE p.n1 IS NOT NULL
+            ORDER BY p.point_id""",
     )
+    # ORDER BY: the point drawn within a cell is chosen by position, so without it the
+    # sample followed the scan order Postgres happened to use, and two exports from the
+    # same database could pick different points (seen in Barcelona, Round 3).
     if pts.empty:
         sys.exit('No sample points joined to the population grid.')
 

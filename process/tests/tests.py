@@ -7397,6 +7397,37 @@ series:
             self.assertIsNone(complete['incomplete_ways_file'])
             self.assertEqual(len(os.listdir(folder)), 1)
 
+    def test_0_72_network_from_pbf_default(self):
+        """The network is extracted from the .pbf unless 'from_pbf: false' (2026-11-20)."""
+        sys.modules.setdefault('ghsci', sys.modules['subprocesses.ghsci'])
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import _03_create_network_resources as nr
+
+        def region(network, pbf='/nonexistent/region.osm.pbf'):
+            return SimpleNamespace(
+                config={'network': network, 'OpenStreetMap': {'data': pbf}},
+            )
+
+        self.assertTrue(nr.network_from_pbf(region({})))
+        self.assertTrue(nr.network_from_pbf(region({'from_pbf': True})))
+        self.assertFalse(nr.network_from_pbf(region({'from_pbf': False})))
+        # opting out goes to the Overpass API, without looking for the .pbf
+        with patch.object(nr.ox, 'graph_from_polygon', return_value='G') as g:
+            self.assertEqual(
+                nr.graph_from_polygon(region({'from_pbf': False}), 'polygon'),
+                'G',
+            )
+            g.assert_called_once_with('polygon')
+        # by default a missing .pbf stops the run, naming the file and the opt-out
+        with patch.object(nr.ox, 'graph_from_polygon') as g:
+            with self.assertRaises(SystemExit) as stop:
+                nr.graph_from_polygon(region({}), 'polygon')
+            g.assert_not_called()
+        self.assertIn('/nonexistent/region.osm.pbf', str(stop.exception))
+        self.assertIn('from_pbf: false', str(stop.exception))
+
     def test_9_custom_open_space_supplement_and_replace(self):
         """Custom areas_of_interest public_open_space supplements or replaces OSM.
 

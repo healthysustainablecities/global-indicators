@@ -170,14 +170,17 @@ cycling_indicators:
   combined_access:
     custom: {label: "All destinations, including lake and canal shores", description: "at least one of each: fresh food, public open space, public transport and a lake or canal shore", categories: [food, pos, pt, blue_space]}
   # Activity centres: 'standard' (food/pos/pt) is auto-included, so Suzhou stays
-  # comparable with the other regions; custom also requires a lake or canal
-  # shore co-located within the walk-shed.
+  # comparable with the other regions; 'water' also requires a lake or canal
+  # shore co-located within the walk-shed.  Named 'custom' until Round 3
+  # (2026-11-21): activity_centre_custom_complete made three city summary columns
+  # (pop_pct_access_cycle_dmgap_..._1000m etc.) one character over PostgreSQL's
+  # 63-character limit.
   activity_centres:
     standard:
       walk_threshold: 400
       categories: [food, pos, pt]
       tiers: {local: lenient, complete: strict}
-    custom:
+    water:
       walk_threshold: 400
       categories: [food, pos, pt, blue_space]
       label: Activity centres with lake and canal shores

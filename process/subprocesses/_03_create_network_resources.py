@@ -62,6 +62,16 @@ def overpass_date(r):
     return f'{publication_date}T00:00:00Z', 'OpenStreetMap publication date'
 
 
+def network_from_pbf(r) -> bool:
+    """Whether the network is extracted from the configured .pbf ('network: from_pbf').
+
+    True unless the region sets 'from_pbf: false' (default since 2026-11-20): the
+    Overpass API cannot be relied on to answer large, dated network queries, while
+    the configured .pbf is already required for the other OpenStreetMap layers.
+    """
+    return bool(r.config['network'].get('from_pbf', True))
+
+
 def osmnx_configuration(r):
     """Set up OSMnx for network retrieval and analysis, given a configured ghsci.Region (r)."""
     ox.settings.use_cache = True
@@ -87,7 +97,7 @@ def osmnx_configuration(r):
     ]
     # set OSMnx to retrieve filtered network to match the OpenStreetMap data
     osm_date, osm_date_source = overpass_date(r)
-    if r.config['network'].get('from_pbf'):
+    if network_from_pbf(r):
         print(
             f"Network extracted from {r.config['OpenStreetMap']['data']} "
             f'(Overpass-equivalent query as at {osm_date}; {osm_date_source}).',
@@ -1066,8 +1076,16 @@ def pbf_overpass_requests(r, polygon):
 
 
 def graph_from_polygon(r, polygon, **kwargs):
-    """Get a network graph using ox.graph_from_polygon, from the .pbf if configured ('network: from_pbf')."""
-    if r.config['network'].get('from_pbf'):
+    """Get a network graph using ox.graph_from_polygon, from the .pbf unless 'network: from_pbf: false'."""
+    if network_from_pbf(r):
+        pbf = r.config['OpenStreetMap']['data']
+        if not os.path.isfile(pbf):
+            sys.exit(
+                f'The network is extracted from the configured OpenStreetMap .pbf '
+                f'(network: from_pbf, the default), but {pbf} was not found.  '
+                'Provide that file, or set "from_pbf: false" under "network" to '
+                'retrieve the network from the Overpass API instead.',
+            )
         with pbf_overpass_requests(r, polygon):
             return ox.graph_from_polygon(polygon, **kwargs)
     return ox.graph_from_polygon(polygon, **kwargs)

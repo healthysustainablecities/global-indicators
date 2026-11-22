@@ -269,7 +269,8 @@ network:
   ## Overpass API.  The same query is answered from the .pbf, which must be
   ## the extract whose date the Overpass query would use; the network is
   ## otherwise processed identically.  This avoids reliance on the Overpass
-  ## API (e.g. where requests time out or are refused).  Default: false.
+  ## API (e.g. where requests time out or are refused).  Default: true
+  ## (since 2026-11-20); set to false to retrieve it from the Overpass API.
   ## Set to true for this example, so that it can be run without the Overpass API.
   from_pbf: true
   #########

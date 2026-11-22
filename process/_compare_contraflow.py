@@ -12,7 +12,12 @@ were shown:
 Run after a full analysis of the region (inside the ghsci container):
 
     /env/bin/python _compare_contraflow.py "data/Cycling/Valencia/Valencia" \
-        [--baseline /path/to/valencia_routes.json] [--outdir DIR]
+        [--baseline /path/to/valencia_routes.json] [--outdir DIR] \
+        [--modes permit dismount]
+
+``--modes`` limits the treatments compared (default: all three); the configured
+treatment is always included, and run last.  Checks that need a treatment not run are
+skipped.
 
 It reports:
 
@@ -116,7 +121,7 @@ def route_summary(path):
     return pd.DataFrame(rows).set_index(['p', 'cat', 'meas'])
 
 
-def compare(codename, baseline, outdir):  # noqa: C901
+def compare(codename, baseline, outdir, modes=None):  # noqa: C901
     r = ghsci.Region(codename)
     config = lts.cycling_config(r)
     if config is None:
@@ -135,8 +140,13 @@ def compare(codename, baseline, outdir):  # noqa: C901
     measures = ca.resolve_measures(config)
     trip_direction = ca.resolve_trip_direction(config)
     outdir = outdir or f'/tmp/contraflow/{routes.slugify(r.name)}'
+    # the treatments compared, in the canonical order, always with the configured one
+    compared = [m for m in MODES if m in set(modes or MODES) | {configured}]
+    if baseline and 'permit' not in compared:
+        sys.exit('--baseline is compared under permit; include it in --modes.')
     # the configured treatment last, so the edge costs are left as they were found
-    modes = [m for m in MODES if m != configured] + [configured]
+    modes = [m for m in compared if m != configured] + [configured]
+    reference = 'permit' if 'permit' in compared else compared[0]
 
     points, exported = {}, {}
     for mode in modes:
@@ -195,7 +205,7 @@ def compare(codename, baseline, outdir):  # noqa: C901
 
     print('\n2. Validation routes travelling against a one-way street')
     rows = []
-    for mode in MODES:
+    for mode in compared:
         e = exported[mode]
         ok = e[e['ok']]
         rows.append(
@@ -213,62 +223,73 @@ def compare(codename, baseline, outdir):  # noqa: C901
             },
         )
     print(pd.DataFrame(rows).to_string(index=False))
-    by_measure = (
-        exported['permit']
-        .assign(against=lambda d: d['ridden_against'] > 0)
-        .groupby('meas')['against']
-        .agg(['sum', 'size'])
-    )
-    print('\n   under permit, routes riding against the flow, by measure:')
-    print(by_measure.to_string())
-    flagged = sorted(
-        exported['permit']
-        .loc[exported['permit']['ridden_against'] > 0]
-        .index.get_level_values('p')
-        .unique(),
-    )
-    print(f'   sample points with any such route: {flagged}')
+    if 'permit' in compared:
+        by_measure = (
+            exported['permit']
+            .assign(against=lambda d: d['ridden_against'] > 0)
+            .groupby('meas')['against']
+            .agg(['sum', 'size'])
+        )
+        print('\n   under permit, routes riding against the flow, by measure:')
+        print(by_measure.to_string())
+        flagged = sorted(
+            exported['permit']
+            .loc[exported['permit']['ridden_against'] > 0]
+            .index.get_level_values('p')
+            .unique(),
+        )
+        print(f'   sample points with any such route: {flagged}')
 
-    print('\n3. Monotonicity (prohibit >= dismount >= permit), per sample point')
-    dist_cols = [c for c in points['permit'] if 'nearest_node_' in c]
+    # monotone order of distance: prohibit >= dismount >= permit
+    order = [m for m in ('prohibit', 'dismount', 'permit') if m in compared]
+    print(
+        f'\n3. Monotonicity ({" >= ".join(order)}), per sample point',
+    )
+    dist_cols = [c for c in points[reference] if 'nearest_node_' in c]
     worst = 0
     for col in dist_cols:
         values = {
             m: points[m][col]
-            .reindex(points['permit'].index)
+            .reindex(points[reference].index)
             .astype('float64')
             .fillna(np.inf)
             .to_numpy()
-            for m in MODES
+            for m in compared
         }
         # unreached is recorded as a negative sentinel as well as missing
         values = {m: np.where(v < 0, np.inf, v) for m, v in values.items()}
-        worst += int((values['prohibit'] < values['dismount'] - 1).sum())
-        worst += int((values['dismount'] < values['permit'] - 1).sum())
+        for longer, shorter in zip(order, order[1:]):
+            worst += int((values[longer] < values[shorter] - 1).sum())
     print(
         f'   violations beyond 1 m of rounding: {worst} across '
-        f'{len(dist_cols)} distance columns x {len(points["permit"])} points',
+        f'{len(dist_cols)} distance columns x {len(points[reference])} points',
     )
 
     print('\n4. Population-weighted access (% of population), by treatment')
-    weights = population_weights(r, points['permit'].index).fillna(0)
+    weights = population_weights(r, points[reference].index).fillna(0)
     rows = []
     for key in measures:
         prefix = f'sp_cycle_{ca.MEASURES[key]["infix"]}access_'
-        for col in points['permit'].columns:
+        for col in points[reference].columns:
             if not col.startswith(prefix):
                 continue
             row = {'measure': key, 'indicator': col[len(prefix) :]}
-            for mode in MODES:
+            for mode in compared:
                 x = points[mode][col].reindex(weights.index).fillna(0).astype('float64')
                 row[mode] = round(
                     100 * float((x * weights).sum()) / float(weights.sum()),
                     1,
                 )
-            row['dismount_minus_permit'] = round(
-                row['dismount'] - row['permit'],
-                1,
-            )
+            if {'dismount', 'permit'} <= set(compared):
+                row['dismount_minus_permit'] = round(
+                    row['dismount'] - row['permit'],
+                    1,
+                )
+            if {'prohibit', 'dismount'} <= set(compared):
+                row['prohibit_minus_dismount'] = round(
+                    row['prohibit'] - row['dismount'],
+                    1,
+                )
             rows.append(row)
     table = pd.DataFrame(rows)
     os.makedirs(outdir, exist_ok=True)
@@ -292,5 +313,6 @@ if __name__ == '__main__':
     ap.add_argument('codename')
     ap.add_argument('--baseline', default=None)
     ap.add_argument('--outdir', default=None)
+    ap.add_argument('--modes', nargs='+', choices=MODES, default=None)
     a = ap.parse_args()
-    compare(a.codename, a.baseline, a.outdir)
+    compare(a.codename, a.baseline, a.outdir, a.modes)
