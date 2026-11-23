@@ -55,6 +55,47 @@ from tests.test_rtl_rendering import (  # noqa: F401
 class tests(unittest.TestCase):
     """A collection of tests to help ensure functionality."""
 
+    def test_0_0a_guhvi_fallback_threshold(self):
+        """GUHVI fallback tolerates up to 5% missing eligible cells."""
+        import numpy as np
+
+        from subprocesses._utils import guhvi_coverage_gaps
+
+        components = {
+            'LST': 'LST',
+            'LSA': 'inverted',
+            'NDVI': 'NDVI',
+            'NDBI': 'NDBI',
+        }
+        eligible = np.ones(100, dtype=bool)
+        cell_means = {
+            'LST': np.ones(100),
+            'inverted': np.ones(100),
+            'NDVI': np.ones(100),
+            'NDBI': np.ones(100),
+        }
+        # five missing of 100 is exactly 5%, which is tolerated
+        cell_means['LST'][:5] = np.nan
+        self.assertEqual(
+            guhvi_coverage_gaps(cell_means, eligible, components),
+            {},
+        )
+        # six missing is 6%, which triggers fallback
+        cell_means['LST'][5] = np.nan
+        self.assertEqual(
+            guhvi_coverage_gaps(cell_means, eligible, components),
+            {'LST': 0.06},
+        )
+        # no eligible cells means every component is incomplete
+        self.assertEqual(
+            guhvi_coverage_gaps(
+                cell_means,
+                np.zeros(100, dtype=bool),
+                components,
+            ),
+            {component: 1.0 for component in components},
+        )
+
     def test_0_0_valid_yaml(self):
         """Check if example configuration file is valid YAML."""
         valid = sp.call(
