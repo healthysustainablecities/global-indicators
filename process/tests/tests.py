@@ -36,6 +36,7 @@ except ImportError as e:
 # Right-to-left (Arabic/Persian) report rendering regression tests; the
 # imports register the test cases with unittest when this file is run
 # directly (as done in continuous integration).
+from tests.test_compare import TestCompareDescriptions  # noqa: F401
 from tests.test_rtl_rendering import (  # noqa: F401
     TestArabicJoining,
     TestBidiOrdering,
