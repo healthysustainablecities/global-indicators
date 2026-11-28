@@ -4,13 +4,15 @@ import os
 import sys
 
 import pandas as pd
+from subprocesses.data_dictionary import describe
 from subprocesses.ghsci import Region, date_hhmm, get_region_names
 
 
-def check_arguments():
-    if len(sys.argv) < 3:
+def check_arguments(positional=None):
+    args = sys.argv[1:] if positional is None else positional
+    if len(args) < 2:
         sys.exit(
-            f"""Compare a reference city to one or more comparison cities, and save the comparison as a CSV file.\n\nThis process is run by entering codenames from the list of configured cities {get_region_names()} that have been fully analysed with resources generated:\npython 4_compare.py <reference> <comparison> [comparison2 ...]\n\nAlternatively, the process can be run by entering the shortcut command:\ncompare <reference> <comparison> [comparison2 ...]
+            f"""Compare a reference city to one or more comparison cities, and save the comparison as a CSV file.\n\nThis process is run by entering codenames from the list of configured cities {get_region_names()} that have been fully analysed with resources generated:\npython compare.py <reference> <comparison> [comparison2 ...] [--descriptions] [--extended] [--save]\n\nAlternatively, the process can be run by entering the shortcut command:\ncompare <reference> <comparison> [comparison2 ...] [--descriptions] [--extended] [--save]
             """,
         )
 
@@ -80,13 +82,61 @@ def get_indicator_df(region: Region):
     return df
 
 
-def build_comparison_table(a_region, a_df, b_regions, b_dfs):
+def format_comparison_index(columns, descriptions=False):
+    """Build an optional plain-language index for comparison columns.
+
+    When descriptions is False (or None), returns None so the caller retains
+    raw variable names.  When True or 'plain', resolves each variable name via
+    the data dictionary and disambiguates any duplicate descriptions with the
+    variable name in brackets.  When 'extended', appends the variable name in
+    brackets whenever it differs from the plain-language description.
+    """
+    if descriptions is False or descriptions is None:
+        return None
+    if descriptions is True:
+        mode = 'plain'
+    elif isinstance(descriptions, str) and descriptions.lower() in (
+        'plain',
+        'extended',
+    ):
+        mode = descriptions.lower()
+    else:
+        raise ValueError(
+            f'Invalid descriptions option: {descriptions!r}. '
+            "Expected False, True, 'plain', or 'extended'.",
+        )
+
+    labels = [describe(col) for col in columns]
+    if mode == 'extended':
+        labels = [
+            f'{label} ({col})' if label != col else label
+            for label, col in zip(labels, columns, strict=True)
+        ]
+    else:
+        counts = {}
+        for label in labels:
+            counts[label] = counts.get(label, 0) + 1
+        labels = [
+            f'{label} ({col})' if counts[label] > 1 else label
+            for label, col in zip(labels, columns, strict=True)
+        ]
+    return pd.Index(labels, name='Indicator')
+
+
+def build_comparison_table(
+    a_region,
+    a_df,
+    b_regions,
+    b_dfs,
+    descriptions=False,
+):
     """Build and return a comparison DataFrame, reporting on column coverage."""
     import numpy as np
 
     shared_columns = [
         col for col in a_df.columns if all(col in df.columns for df in b_dfs)
     ]
+    index = format_comparison_index(shared_columns, descriptions=descriptions)
     for b_region, b_df in zip(b_regions, b_dfs):
         unshared = [col for col in b_df.columns if col not in shared_columns]
         if unshared:
@@ -109,17 +159,22 @@ def build_comparison_table(a_region, a_df, b_regions, b_dfs):
         table.replace([np.inf, -np.inf], np.nan, inplace=True)
         table['% change'] = 100 * (b_vals - a_vals) / a_vals
 
+    if index is not None:
+        table.index = index
+
     return table
 
 
-def compare(a, b, save=False):
+def compare(a, b, save=False, descriptions=False):
     """Compare reference region 'a' against one or more regions 'b'.
 
     'a' is the reference region (or a list where a[0] is the reference and
     a[1:] are additional comparisons); 'b' is the calling/final region.
     Results show 'a' first, followed by any middle regions, then 'b' last.
     For a single comparison region, absolute difference and relative
-    percentage change 100*(b - a)/a are also shown.
+    percentage change 100*(b - a)/a are also shown.  Set descriptions=True
+    (or 'plain') for plain-language indicator labels, or 'extended' to
+    include the variable name in brackets.
     """
     a_region, b_regions = resolve_regions(a, b)
     print(b_regions[-1].header)
@@ -127,7 +182,13 @@ def compare(a, b, save=False):
     a_df = get_indicator_df(a_region)
     b_dfs = [get_indicator_df(region) for region in b_regions]
 
-    comparison = build_comparison_table(a_region, a_df, b_regions, b_dfs)
+    comparison = build_comparison_table(
+        a_region,
+        a_df,
+        b_regions,
+        b_dfs,
+        descriptions=descriptions,
+    )
     b_names = '_'.join(br.codename for br in b_regions)
     print(
         f'\nComparison of {b_names} against {a_region.codename} (reference):',
@@ -147,17 +208,32 @@ def compare(a, b, save=False):
 
 
 def main():
-    check_arguments()
-    reference_codename = sys.argv[1]
-    comparison_codenames = sys.argv[2:]
+    """Run study region comparison from the command line."""
+    arguments = sys.argv[1:]
+    options = {a for a in arguments if a.startswith('--')}
+    positional = [a for a in arguments if not a.startswith('--')]
+    unknown = options - {'--descriptions', '--extended', '--save'}
+    if unknown:
+        sys.exit(f'Unrecognised option(s): {", ".join(sorted(unknown))}')
+    check_arguments(positional)
+    reference_codename = positional[0]
+    comparison_codenames = positional[1:]
     b = (
         comparison_codenames[0]
         if len(comparison_codenames) == 1
         else list(comparison_codenames)
     )
-    import pandas as pd
-
-    compare(reference_codename, b)
+    descriptions = (
+        'extended'
+        if '--extended' in options
+        else ('--descriptions' in options)
+    )
+    return compare(
+        reference_codename,
+        b,
+        save='--save' in options,
+        descriptions=descriptions,
+    )
 
 
 if __name__ == '__main__':

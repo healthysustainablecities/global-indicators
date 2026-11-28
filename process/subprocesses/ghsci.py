@@ -1997,15 +1997,22 @@ class Region:
 
         generate_resources(self)
 
-    def compare(self, reference, save=False):
+    def compare(self, reference, save=False, descriptions=False):
         """Compare analysis outputs for this study region with those of another.
 
         'self' is treated as the comparison/intervention region (b); the supplied
-        'comparison' argument is the reference region (a) shown first in results.
+        'reference' region (a) is shown first in results.  Set descriptions=True
+        (or 'plain') for plain-language indicator labels, or 'extended' to
+        include the variable name in brackets.
         """
         from compare import compare as compare_resources
 
-        result = compare_resources(a=reference, b=self, save=save)
+        result = compare_resources(
+            a=reference,
+            b=self,
+            save=save,
+            descriptions=descriptions,
+        )
         return result
 
     def indicator_summary(
