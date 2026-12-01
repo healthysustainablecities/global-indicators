@@ -4394,6 +4394,382 @@ series:
             scores,
         )
 
+    def test_0_70_composite_scale_0_100(self):
+        """A 0-100 scale against fixed goalposts (scale: '0-100').
+
+        M&P's basic AMPI, r = 70 + 60 (x - Min) / (Max - Min), with x clipped
+        to the goalposts, aggregated on the 70-130 scale and reported as
+        s = (r - 70) / 0.6; for 0-100 inputs with mean M and standard deviation
+        S the index is M - 0.6 S^2 / (70 + 0.6 M), within [0, 100].
+        """
+        import warnings
+
+        import numpy as np
+        import pandas as pd
+        from subprocesses import _composite_index as ci
+
+        goalposts = {
+            'a': (0.0, 10.0),
+            'b': (100.0, 600.0),
+            'c': (0.0, 1.0),
+            'd': (-5.0, 5.0),
+        }
+        polarity = {'a': 'positive', 'b': 'negative', 'c': 'positive'}
+        polarity['d'] = 'positive'
+
+        def indicators(weights=None, drop=()):
+            return [
+                {
+                    'variable': k,
+                    'polarity': polarity[k],
+                    'weight': (weights or {}).get(k, 1),
+                    **(
+                        {}
+                        if k in drop
+                        else {'goalposts': {'min': low, 'max': high}}
+                    ),
+                }
+                for k, (low, high) in goalposts.items()
+            ]
+
+        def spec_of(extra=None, weights=None, domains=False):
+            config = dict(extra or {})
+            if domains:
+                listed = indicators(weights)
+                config['domains'] = {
+                    'one': {'indicators': listed[:2]},
+                    'two': {'indicators': listed[2:]},
+                }
+            else:
+                config['indicators'] = indicators(weights)
+            return ci.normalise_index_spec('x', config)
+
+        def run(spec, data):
+            prepared = ci.prepare(data, spec)
+            params = ci.resolve_parameters(prepared, spec)
+            return ci.score(prepared, spec, params), params
+
+        data = pd.DataFrame(
+            {
+                'a': [0.0, 10.0, 5.0, -3.0, 14.0, 2.5],
+                'b': [600.0, 100.0, 350.0, 50.0, 900.0, 225.0],
+                'c': [0.0, 1.0, 0.5, 0.2, 1.3, 0.9],
+                'd': [-5.0, 5.0, 0.0, -9.0, 1.0, 4.0],
+            },
+        )
+
+        # the midpoint of each indicator's goalposts is its reference
+        midpoint = spec_of({'reference': 'midpoint'})
+        self.assertEqual(midpoint['reference'], 'midpoint')
+        self.assertFalse(midpoint['clip'])
+        params = ci.resolve_parameters(ci.prepare(data, midpoint), midpoint)
+        for key, (low, high) in goalposts.items():
+            entry = params['indicators'][key]
+            self.assertEqual(entry['reference'], (low + high) / 2)
+            self.assertEqual((entry['min'], entry['max']), (low, high))
+        r = ci.normalise(ci.prepare(data, midpoint), params)
+        # the basic AMPI: 70 at the lower goalpost, 130 at the upper, reversed
+        # for a negative indicator; unclipped, beyond them
+        self.assertEqual(list(r['a'][:3]), [70.0, 130.0, 100.0])
+        self.assertEqual(list(r['b'][:3]), [70.0, 130.0, 100.0])
+        self.assertAlmostEqual(r['a'][3], 52.0)
+        self.assertAlmostEqual(r['a'][4], 154.0)
+        # midpoint needs the AMPI, and no indicator reference of its own
+        with self.assertRaises(ValueError):
+            ci.normalise_index_spec(
+                'x',
+                {
+                    'method': 'mpi',
+                    'reference': 'midpoint',
+                    'indicators': indicators(),
+                },
+            )
+        with self.assertRaisesRegex(ValueError, "'a' .*own 'reference'"):
+            ci.normalise_index_spec(
+                'x',
+                {
+                    'reference': 'midpoint',
+                    'indicators': [
+                        {**indicators()[0], 'reference': 4},
+                        *indicators()[1:],
+                    ],
+                },
+            )
+
+        # clipping to the goalposts, recorded with them
+        clipped = spec_of({'reference': 'midpoint', 'clip': True})
+        _, params = run(clipped, data)
+        self.assertTrue(params['clip'])
+        r = ci.normalise(ci.prepare(data, clipped), params)
+        self.assertEqual(r['a'][3], 70.0)
+        self.assertEqual(r['a'][4], 130.0)
+        self.assertEqual(r['b'][3], 130.0)
+        self.assertEqual(r['b'][4], 70.0)
+        self.assertEqual(r['d'][3], 70.0)
+        self.assertTrue(((r >= 70) & (r <= 130)).all().all())
+        with self.assertRaises(ValueError):
+            ci.normalise_index_spec(
+                'x',
+                {'method': 'mpi', 'clip': True, 'indicators': indicators()},
+            )
+
+        # scale: '0-100' implies the midpoint and clipping, and records them
+        for domains in (False, True):
+            with self.subTest(domains=domains):
+                on_ampi, _ = run(
+                    spec_of(
+                        {'reference': 'midpoint', 'clip': True},
+                        domains=domains,
+                    ),
+                    data,
+                )
+                spec = spec_of({'scale': '0-100'}, domains=domains)
+                self.assertEqual(spec['scale'], '0-100')
+                self.assertEqual(spec['reference'], 'midpoint')
+                self.assertTrue(spec['clip'])
+                scaled, params = run(spec, data)
+                self.assertEqual(params['scale'], '0-100')
+                self.assertTrue(params['clip'])
+                self.assertEqual(list(scaled.columns), list(on_ampi.columns))
+                for column in scaled.columns:
+                    if column == 'sp_index_x_n':
+                        expected = on_ampi[column]
+                    elif column == 'sp_index_x_penalty':
+                        expected = on_ampi[column] / 0.6
+                    else:
+                        expected = (on_ampi[column] - 70) / 0.6
+                    np.testing.assert_allclose(
+                        scaled[column],
+                        expected,
+                        err_msg=column,
+                    )
+                np.testing.assert_allclose(
+                    scaled['sp_index_x'],
+                    scaled['sp_index_x_mean'] - scaled['sp_index_x_penalty'],
+                )
+
+        # the closed form, weighted, for a flat index
+        weights = {'a': 3, 'b': 1, 'c': 2, 'd': 1}
+        spec = spec_of({'scale': '0-100'}, weights=weights)
+        scaled, params = run(spec, data)
+        s = (ci.normalise(ci.prepare(data, spec), params) - 70) / 0.6
+        w = np.array([weights[k] for k in s.columns], dtype=float)
+        w = w / w.sum()
+        m = s.to_numpy() @ w
+        sd = np.sqrt(((s.to_numpy() - m[:, None]) ** 2) @ w)
+        np.testing.assert_allclose(
+            scaled['sp_index_x'],
+            m - 0.6 * sd**2 / (70 + 0.6 * m),
+        )
+        np.testing.assert_allclose(scaled['sp_index_x_mean'], m)
+
+        # equal weights reproduce the unweighted form, whatever the weight
+        unweighted = s.to_numpy()
+        m = unweighted.mean(axis=1)
+        sd = unweighted.std(axis=1, ddof=0)
+        for weight in (1, 2.5):
+            with self.subTest(equal_weight=weight):
+                equal, _ = run(
+                    spec_of(
+                        {'scale': '0-100'},
+                        weights={k: weight for k in goalposts},
+                    ),
+                    data,
+                )
+                np.testing.assert_allclose(
+                    equal['sp_index_x'],
+                    m - 0.6 * sd**2 / (70 + 0.6 * m),
+                )
+                # and, on the AMPI scale, M - S^2 / M
+                r_m, r_sd = 70 + 0.6 * m, 0.6 * sd
+                np.testing.assert_allclose(
+                    70 + 0.6 * equal['sp_index_x'],
+                    r_m - r_sd**2 / r_m,
+                )
+
+        # bounded in [0, 100] for random inputs at and beyond the goalposts'
+        # extremes, for either phenomenon, flat or in domains
+        rng = np.random.default_rng(20261201)
+        n = 4000
+        extremes = {}
+        for key, (low, high) in goalposts.items():
+            span = high - low
+            pick = rng.integers(0, 4, n)
+            extremes[key] = np.select(
+                [pick == 0, pick == 1, pick == 2],
+                [
+                    np.full(n, low),
+                    np.full(n, high),
+                    rng.uniform(low - span, low, n),
+                ],
+                rng.uniform(high, high + span, n),
+            )
+        extremes = pd.DataFrame(extremes)
+        random = pd.DataFrame(
+            {
+                key: rng.uniform(low - 0.5 * (high - low), high, n)
+                for key, (low, high) in goalposts.items()
+            },
+        )
+        for phenomenon in ('positive', 'negative'):
+            for domains in (False, True):
+                spec = spec_of(
+                    {'scale': '0-100', 'phenomenon': phenomenon},
+                    weights={'a': 2, 'b': 1, 'c': 0.5, 'd': 1},
+                    domains=domains,
+                )
+                for frame in (extremes, random):
+                    scaled, _ = run(spec, frame)
+                    scores = scaled.drop(
+                        columns=['sp_index_x_n', 'sp_index_x_penalty'],
+                    )
+                    with self.subTest(phenomenon=phenomenon, domains=domains):
+                        self.assertTrue(scores.notna().all().all())
+                        self.assertGreaterEqual(scores.min().min(), -1e-9)
+                        self.assertLessEqual(scores.max().max(), 100 + 1e-9)
+
+        # 100 only where every input is at its upper goalpost (the lower, for
+        # a negative indicator); 0 where every one is at its lower
+        best = {
+            k: (high if polarity[k] == 'positive' else low)
+            for k, (low, high) in goalposts.items()
+        }
+        worst = {
+            k: (low if polarity[k] == 'positive' else high)
+            for k, (low, high) in goalposts.items()
+        }
+        rows = [best, worst, dict(best, a=9.99), dict(best, b=101.0)]
+        # beyond the upper goalpost counts as at it
+        rows.append(dict(best, a=50.0))
+        for domains in (False, True):
+            with self.subTest(domains=domains):
+                spec = spec_of({'scale': '0-100'}, domains=domains)
+                scaled, _ = run(spec, pd.DataFrame(rows))
+                index = scaled['sp_index_x']
+                self.assertAlmostEqual(index[0], 100.0)
+                self.assertAlmostEqual(index[1], 0.0)
+                self.assertLess(index[2], 100.0)
+                self.assertLess(index[3], 100.0)
+                self.assertAlmostEqual(index[4], 100.0)
+                self.assertAlmostEqual(scaled['sp_index_x_penalty'][0], 0.0)
+
+        # every indicator needs goalposts for the midpoint: the error names
+        # those without
+        spec = ci.normalise_index_spec(
+            'x',
+            {'scale': '0-100', 'indicators': indicators(drop=('b', 'd'))},
+        )
+        with self.assertRaisesRegex(ValueError, r"b, d have no 'goalposts'"):
+            ci.resolve_parameters(ci.prepare(data, spec), spec)
+
+        # scale and centre are mutually exclusive; the scale needs the AMPI
+        with self.assertRaisesRegex(ValueError, "both 'scale' and 'centre'"):
+            ci.normalise_index_spec(
+                'x',
+                {'scale': '0-100', 'centre': 0, 'indicators': indicators()},
+            )
+        with self.assertRaises(ValueError):
+            ci.normalise_index_spec(
+                'x',
+                {
+                    'scale': '0-100',
+                    'method': 'mpi',
+                    'indicators': indicators(),
+                },
+            )
+        with self.assertRaises(ValueError):
+            ci.normalise_index_spec(
+                'x',
+                {'scale': '1-10', 'indicators': indicators()},
+            )
+        # the scale without the midpoint or clipping may leave 0-100: warned
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            ci.normalise_index_spec(
+                'x',
+                {'scale': '0-100', 'clip': False, 'indicators': indicators()},
+            )
+        self.assertTrue(
+            any('clip: true' in str(w.message) for w in caught),
+        )
+
+        # frozen goalposts carry clip and scale; a mismatch is refused, and
+        # goalposts recorded before either existed are for neither
+        spec = spec_of({'scale': '0-100'})
+        _, params = run(spec, data)
+        ci.check_parameters(spec, params)
+        plain = spec_of({'reference': 'midpoint'})
+        with self.assertRaisesRegex(ValueError, 'clip'):
+            ci.check_parameters(plain, params)
+        legacy = {
+            k: v for k, v in params.items() if k not in ('clip', 'scale')
+        }
+        ci.check_parameters(plain, legacy)
+        with self.assertRaises(ValueError):
+            ci.check_parameters(spec, legacy)
+
+        # presentation: 50 is the reference value, and scores share fixed,
+        # sequential classes of 10 from 0 to 100
+        spec = spec_of({'scale': '0-100'}, domains=True)
+        _, params = run(spec, data)
+        structure = ci.index_structure(spec, params)
+        self.assertEqual(structure['scale'], '0-100')
+        self.assertEqual(structure['reference_value'], 50.0)
+        self.assertTrue(structure['clip'])
+        ranges = {
+            'index_x': (31.0, 77.0),
+            'index_x__one': (5.0, 95.0),
+            'index_x_mean': (40.0, 80.0),
+            'index_x_penalty': (0.0, 9.0),
+        }
+        classes = ci.composite_classes(structure, ranges)
+        self.assertEqual(
+            set(classes),
+            {'index_x', 'index_x__one', 'index_x_mean'},
+        )
+        self.assertEqual(
+            classes['index_x']['edges'],
+            [float(v) for v in range(0, 101, 10)],
+        )
+        self.assertFalse(classes['index_x']['open_low'])
+        self.assertFalse(classes['index_x']['open_high'])
+        self.assertNotIn('ramp', classes['index_x'])
+        # the exporter applies them, configured entries included
+        sys.modules.setdefault('ghsci', sys.modules['subprocesses.ghsci'])
+        sys.path.insert(0, os.path.abspath('subprocesses'))
+        import _export_dashboard as ed
+
+        family = {'composite': structure, 'measures': {}}
+        breaks = ed.all_class_breaks(
+            {'descriptions': {}, 'families': [family]},
+            ranges,
+            {},
+            {'index_x_mean': [50.0]},
+        )
+        self.assertEqual(breaks['index_x'], classes['index_x'])
+        self.assertEqual(breaks['index_x_mean']['edges'], [50.0])
+        self.assertNotIn('ramp', breaks['index_x_mean'])
+        # its units and methods text read against fixed goalposts
+        descriptions = {
+            'index_x': {
+                'en': 'Index (100 = reference)',
+                'es': 'Índice (100 = referencia)',
+                'units': 'index (100 = reference)',
+            },
+        }
+        ed.apply_composite_labels([family], descriptions)
+        self.assertEqual(
+            descriptions['index_x']['units'],
+            ed.COMPOSITE_SCALE_UNITS,
+        )
+        self.assertNotIn('100 = ref', descriptions['index_x']['es'])
+        text = ed.dashboard_text([family])
+        self.assertIs(
+            text['methods']['normalise'],
+            ed.METHODS_TEXT_0_100['normalise'],
+        )
+        self.assertIs(ed.dashboard_text([]), ed.DEFAULT_TEXT)
+
     def test_0_43_composite_index_helpers(self):
         """Transformations, polarity, domains and configuration checks."""
         import numpy as np

@@ -42,6 +42,29 @@ Two normalisations are offered.
     Comparisons over time are relative only.  The conditional scaling of
     outliers used for the Urban Liveability Index is applied by default.
 
+A 0-100 scale against fixed goalposts
+-------------------------------------
+Scores relative to a region's own average cannot say how good a place is in
+absolute terms.  ``scale: '0-100'`` reports them instead against fixed,
+normative goalposts, as M&P's basic AMPI does::
+
+    r = 70 + 60 (x - Min) / (Max - Min)      (x clipped to [Min, Max])
+    s = (r - 70) / 0.6                       (reported, 0-100)
+
+That is the AMPI above with ``reference: midpoint`` (Ref the midpoint of each
+indicator's goalposts, which every indicator must then give) and ``clip:
+true`` (values beyond a goalpost score as at it); ``scale: '0-100'`` implies
+both unless they are set otherwise.  Scores are still aggregated on the 70-130
+scale, since the penalty divides by the mean, and only then mapped linearly
+to 0-100: the index, its mean level, domains and indicator scores by
+``(v - 70) / 0.6``, the penalty by ``/ 0.6``.  For 0-100 inputs with mean M
+and standard deviation S, the reported index is::
+
+    M - 0.6 S^2 / (70 + 0.6 M)
+
+which lies within [0, 100] and is 100 only where every indicator is at its
+upper goalpost.  ``scale`` cannot be combined with ``centre``.
+
 Scores are aggregated using the weighted form of Mazziotta & Pareto (2022,
 Rivista Italiana di Economia Demografia e Statistica 76(4):17-26), which
 reduces to the classic indices when weights are equal::
@@ -68,8 +91,10 @@ Configuration::
         label: Urban Liveability Index
         method: ampi            # ampi (default) | mpi
         phenomenon: positive    # positive (default) | negative
-        reference: mean         # mean (default) | median
+        reference: mean         # mean (default) | median | midpoint
         outliers: none          # none (ampi default) | compress (mpi default)
+        clip: false             # clip values to the goalposts (ampi only)
+        scale: 0-100            # optional: report 0-100 (see above)
         min_indicators: all     # all (default) | minimum valid per domain
         colour: '#4E8EF7'       # optional presentation colour of the index
         domains:                # or a flat 'indicators' list
@@ -165,7 +190,10 @@ POLARITY_ALIASES = {
     '-': NEGATIVE,
     'lower_is_better': NEGATIVE,
 }
-REFERENCE_STATISTICS = ('mean', 'median')
+# 'midpoint' is the middle of each indicator's own goalposts, not a statistic
+# of the data
+MIDPOINT = 'midpoint'
+REFERENCE_STATISTICS = ('mean', 'median', MIDPOINT)
 OUTLIER_TREATMENTS = ('none', 'compress')
 # the half-width of the AMPI range and the MPI standard deviation, giving
 # normalised values usually within 70-130 about a reference of 100
@@ -174,6 +202,15 @@ MPI_SD = 10
 # the score the reference receives in calculation; scores may be reported
 # relative to it (``centre``)
 REFERENCE_SCORE = 100.0
+# reporting scales: the AMPI's own (default), or 0-100 against fixed goalposts
+SCALE_0_100 = '0-100'
+SCALES = (SCALE_0_100,)
+# the AMPI score of a value at its lower goalpost (70), and the AMPI points per
+# point of the 0-100 scale (0.6)
+AMPI_FLOOR = REFERENCE_SCORE - AMPI_RANGE / 2
+AMPI_PER_POINT = AMPI_RANGE / 100
+# the score of a place midway between every goalpost, on the 0-100 scale
+SCALE_0_100_MIDPOINT = 50.0
 # decay slope of the soft threshold (Higgs et al. 2019; setup_sp.soft_access_score)
 SOFT_THRESHOLD_K = 5
 
@@ -219,6 +256,20 @@ def _polarity(value, what):
             f"'positive' or 'negative').",
         )
     return polarity
+
+
+def _scale(value, index_name):
+    """The reporting scale of an index: None (the AMPI's own) or '0-100'."""
+    if value is None or value is False:
+        return None
+    given = str(value).strip().lower().replace('–', '-')
+    given = given.replace(' to ', '-').replace(' ', '')
+    if given not in SCALES:
+        raise ValueError(
+            f"Unknown scale '{value}' for composite index '{index_name}' "
+            f'(expected {SCALE_0_100!r}, or none for the default).',
+        )
+    return given
 
 
 def _weight(value, what):
@@ -562,12 +613,61 @@ def normalise_index_spec(name, spec):
         spec.get('phenomenon') or POSITIVE,
         f"composite index '{name}'",
     )
-    reference = str(spec.get('reference') or 'mean').lower()
+    scale = _scale(spec.get('scale'), name)
+    if scale is not None:
+        if method != 'ampi':
+            raise ValueError(
+                f"The {scale} scale of composite index '{name}' needs method "
+                "'ampi': it maps the AMPI's 70-130 onto 0-100.",
+            )
+        if spec.get('centre') is not None:
+            raise ValueError(
+                f"Composite index '{name}' sets both 'scale' and 'centre'; "
+                f'scores on the {scale} scale are not reported relative to a '
+                "reference, so remove 'centre'.",
+            )
+    # the 0-100 scale is the basic AMPI: goalposts' midpoint as reference
+    reference = str(
+        spec.get('reference')
+        or (MIDPOINT if scale == SCALE_0_100 else 'mean'),
+    ).lower()
     if reference not in REFERENCE_STATISTICS:
         raise ValueError(
             f"Unknown reference '{reference}' for composite index '{name}' "
             f'(expected one of {REFERENCE_STATISTICS}).',
         )
+    if reference == MIDPOINT and method != 'ampi':
+        raise ValueError(
+            f"reference: midpoint for composite index '{name}' needs method "
+            "'ampi', whose goalposts it is the midpoint of.",
+        )
+    clip = spec.get('clip')
+    clip = scale == SCALE_0_100 if clip is None else clip
+    if not isinstance(clip, bool):
+        raise ValueError(
+            f"clip for composite index '{name}' must be true or false.",
+        )
+    if clip and method != 'ampi':
+        raise ValueError(
+            f"clip for composite index '{name}' needs method 'ampi': values "
+            'are clipped to its goalposts.',
+        )
+    if scale == SCALE_0_100:
+        lacking = [
+            setting
+            for setting, given in (
+                ('reference: midpoint', reference == MIDPOINT),
+                ('clip: true', clip),
+            )
+            if not given
+        ]
+        if lacking:
+            warnings.warn(
+                f"Composite index '{name}' is reported on the 0-100 scale "
+                f"without {' or '.join(lacking)}; its scores may fall outside "
+                '0-100.',
+                stacklevel=2,
+            )
     outliers = str(
         spec.get('outliers') or ('compress' if method == 'mpi' else 'none'),
     ).lower()
@@ -641,6 +741,12 @@ def normalise_index_spec(name, spec):
                 f"Indicator '{indicator['id']}' of composite index '{name}' "
                 "shares its name with a domain; give it a distinct 'name'.",
             )
+        if reference == MIDPOINT and indicator['reference'] is not None:
+            raise ValueError(
+                f"Indicator '{indicator['id']}' of composite index '{name}' "
+                "sets its own 'reference', but the index takes the midpoint "
+                'of each indicator\'s goalposts (reference: midpoint).',
+            )
         seen.add(indicator['id'])
         indicator['domains'] = membership
         # the first domain named, for anything wanting just one
@@ -709,6 +815,8 @@ def normalise_index_spec(name, spec):
         'reference': reference,
         'outliers': outliers,
         'centre': centre,
+        'clip': clip,
+        'scale': scale,
         'min_indicators': min_indicators,
         'flat': flat,
         'indicators': indicators,
@@ -1329,7 +1437,15 @@ def index_structure(spec, params=None, prefix=OUTPUT_PREFIX):
             'method': spec['method'],
             'phenomenon': spec['phenomenon'],
             'reference': spec.get('reference'),
-            'reference_value': spec.get('centre', REFERENCE_SCORE),
+            # the score of a place where every indicator is at its reference:
+            # 100 (or the centre asked for), or 50 on the 0-100 scale
+            'reference_value': (
+                SCALE_0_100_MIDPOINT
+                if spec.get('scale') == SCALE_0_100
+                else spec.get('centre', REFERENCE_SCORE)
+            ),
+            'scale': spec.get('scale'),
+            'clip': spec.get('clip', False),
             'flat': spec['flat'],
             'columns': {
                 'index': base,
@@ -1371,6 +1487,8 @@ def index_structure(spec, params=None, prefix=OUTPUT_PREFIX):
 # Steps a composite index's colour classes may take: each gives whole-number
 # edges either side of a reference of 100.
 CLASS_STEPS = (1, 2, 4, 10, 20, 40, 100)
+# the width of the fixed classes of scores on the 0-100 scale
+SCALE_0_100_STEP = 10
 
 
 def composite_classes(structure, ranges, classes=7, spreads=None):
@@ -1398,13 +1516,38 @@ def composite_classes(structure, ranges, classes=7, spreads=None):
     reach them, the classes put most areas in the middle class (three
     quarters of Mexicali's grid cells, in the first export).  Values beyond
     the span fall in the open end classes, which is what they are for.
+
+    On the 0-100 scale (``scale: '0-100'``) scores are not read about a
+    reference but against fixed goalposts, so they share fixed, sequential
+    classes instead: bands of 10 from 0 to 100, closed at both ends.
     """
-    reference = structure.get('reference_value')
-    reference = float(REFERENCE_SCORE if reference is None else reference)
     columns = structure['columns']
     headline = [columns['index']] + [
         d['column'] for d in structure['domains'] if d.get('column')
     ]
+    scores = (
+        headline
+        + [
+            i['column']
+            for d in structure['domains']
+            for i in d['indicators']
+            if i.get('column')
+        ]
+        + [columns['mean']]
+    )
+    if structure.get('scale') == SCALE_0_100:
+        step = SCALE_0_100_STEP
+        spec = {
+            'kind': 'classes',
+            'edges': [float(v) for v in range(0, 101, step)],
+            'open_low': False,
+            'open_high': False,
+            'step': step,
+            'scale': SCALE_0_100,
+        }
+        return {c: dict(spec) for c in scores if c in ranges}
+    reference = structure.get('reference_value')
+    reference = float(REFERENCE_SCORE if reference is None else reference)
     sizing = dict(ranges)
     sizing.update(
         {c: tuple(s) for c, s in (spreads or {}).items() if c in ranges},
@@ -1437,16 +1580,6 @@ def composite_classes(structure, ranges, classes=7, spreads=None):
         'centre': reference,
         'step': step,
     }
-    scores = (
-        headline
-        + [
-            i['column']
-            for d in structure['domains']
-            for i in d['indicators']
-            if i.get('column')
-        ]
-        + [columns['mean']]
-    )
     return {c: dict(spec) for c in scores if c in ranges}
 
 
@@ -1627,6 +1760,9 @@ def resolve_parameters(frames, spec, reference_frame=None):
         'reference': spec['reference'],
         'outliers': spec['outliers'],
         'centre': spec.get('centre', REFERENCE_SCORE),
+        # carried with frozen goalposts: normalise() clips by this record
+        'clip': bool(spec.get('clip', False)),
+        'scale': spec.get('scale'),
         'units': int(len(pooled)),
         'frames': len(frames),
         'created': datetime.now().isoformat(timespec='seconds'),
@@ -1634,6 +1770,19 @@ def resolve_parameters(frames, spec, reference_frame=None):
         'domains': {},
         'dropped': {},
     }
+    midpoint = spec['reference'] == MIDPOINT
+    if midpoint:
+        missing = [
+            i['id'] for i in iter_indicators(spec) if i['goalposts'] is None
+        ]
+        if missing:
+            verb = 'has' if len(missing) == 1 else 'have'
+            raise ValueError(
+                f"Composite index '{spec['name']}' takes the midpoint of each "
+                "indicator's goalposts as its reference, but "
+                f"{', '.join(missing)} {verb} no 'goalposts' "
+                '({min: ..., max: ...}).',
+            )
     for indicator in iter_indicators(spec):
         key = indicator['id']
         values = pooled[key]
@@ -1663,7 +1812,10 @@ def resolve_parameters(frames, spec, reference_frame=None):
             reference_values = compress_outliers(reference_values, **stats)
         inf, sup = float(values.min()), float(values.max())
         entry['inf'], entry['sup'] = inf, sup
-        if indicator['reference'] is not None:
+        if midpoint:
+            goalposts = indicator['goalposts']
+            centre = (goalposts['min'] + goalposts['max']) / 2
+        elif indicator['reference'] is not None:
             centre = indicator['reference']
         else:
             centre = float(
@@ -1769,6 +1921,17 @@ def check_parameters(spec, params):
             f"Goalposts for '{spec['name']}' were resolved for method "
             f"'{params.get('method')}', not '{spec['method']}'.",
         )
+    # clipping and the reporting scale are applied as the goalposts record
+    # them; goalposts recorded before either existed used neither
+    for setting, default in (('clip', False), ('scale', None)):
+        recorded = params.get(setting, default)
+        if recorded != spec.get(setting, default):
+            raise ValueError(
+                f"Goalposts for '{spec['name']}' were resolved with "
+                f'{setting} {recorded!r}, but the index is configured with '
+                f'{spec.get(setting, default)!r}; resolve them again, or '
+                'configure the index as they were.',
+            )
     covered = set(params.get('indicators', {})) | set(
         params.get('dropped', {}),
     )
@@ -1817,12 +1980,20 @@ def load_goalposts(goalposts):
 
 
 def normalise(prepared, params):
-    """Normalise prepared indicator values using resolved parameters."""
+    """Normalise prepared indicator values using resolved parameters.
+
+    Where the parameters record ``clip``, values are first clipped to each
+    indicator's goalposts (after any outlier compression), so that a value
+    beyond a goalpost scores as one at it: 70 to 130 on the AMPI scale.
+    """
+    clip = bool(params.get('clip')) and params['method'] == 'ampi'
     columns = {}
     for key, entry in params['indicators'].items():
         x = prepared[key].astype('float64')
         if entry.get('compress'):
             x = compress_outliers(x, **entry['compress'])
+        if clip:
+            x = x.clip(lower=entry['min'], upper=entry['max'])
         sign = 1.0 if entry['polarity'] == POSITIVE else -1.0
         if params['method'] == 'ampi':
             columns[key] = 100 + sign * AMPI_RANGE * (
@@ -1952,7 +2123,30 @@ def score(prepared, spec, params, prefix=SAMPLE_POINT_PREFIX):
         for column in out:
             if column not in unshifted:
                 out[column] = out[column] - offset
+    if spec.get('scale') == SCALE_0_100:
+        out = to_0_100(out, base)
     return pd.DataFrame(out, index=prepared.index)
+
+
+def to_0_100(scores, base):
+    """Map scores calculated on the AMPI's 70-130 scale onto 0-100.
+
+    Linearly, ``(v - 70) / 0.6``, for the index, its mean level, its domains
+    and its indicators; the penalty, a difference, by ``/ 0.6``; the count
+    ``<base>_n`` is left alone.  Aggregation itself must stay on the AMPI
+    scale, because the penalty divides by the mean.  ``scores`` maps column
+    names to values; a mapping of the same shape is returned.
+    """
+    penalty, count = f'{base}_penalty', f'{base}_n'
+    mapped = {}
+    for column, values in scores.items():
+        if column == count:
+            mapped[column] = values
+        elif column == penalty:
+            mapped[column] = values / AMPI_PER_POINT
+        else:
+            mapped[column] = (values - AMPI_FLOOR) / AMPI_PER_POINT
+    return mapped
 
 
 # ---------------------------------------------------------------------------

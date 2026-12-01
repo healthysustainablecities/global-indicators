@@ -1018,9 +1018,31 @@
               "enum": [
                 "mean",
                 "median",
+                "midpoint",
                 null
               ],
-              "description": "The reference value each indicator is centred on (normalised to 100): the mean (default) or median."
+              "description": "The reference value each indicator is centred on (normalised to 100): the mean (default) or median of the observed values, or (ampi only) 'midpoint', the midpoint of each indicator's own goalposts, which every indicator must then give; with it, the AMPI is M&P's basic form, 70 + 60 (x - min) / (max - min).  Default: 'midpoint' where scale is '0-100'."
+            },
+            "clip": {
+              "type": [
+                "boolean",
+                "null"
+              ],
+              "description": "Ampi only: clip each indicator's values to its goalposts before normalising (after any outlier compression), so that a value beyond a goalpost scores as one at it (70 or 130).  Default: true where scale is '0-100', else false.  Recorded with the goalposts."
+            },
+            "scale": {
+              "enum": [
+                "0-100",
+                null
+              ],
+              "description": "Optional reporting scale.  '0-100' (ampi only) reports scores against fixed, normative goalposts rather than relative to the region: scores are aggregated on the AMPI's 70-130 scale (the penalty divides by the mean) and then mapped linearly by (v - 70) / 0.6 (the penalty by / 0.6), so that 0 is every indicator at its lower goalpost and 100 every one at its upper.  Implies reference: midpoint and clip: true unless set otherwise.  Cannot be combined with centre."
+            },
+            "centre": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "The value scores are reported about: 100 (default), or 0 to report each score as its difference from the reference.  Scores are still calculated with the reference at 100.  Cannot be combined with scale."
             },
             "outliers": {
               "enum": [
