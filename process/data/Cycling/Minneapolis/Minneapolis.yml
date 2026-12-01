@@ -222,6 +222,7 @@ cycling_indicators:
       - "Recorded the residential-street and secondary-road speed findings raised in the same review as limitations, so the answers reach the collaborator in the validation report rather than only in correspondence (2026-09-08); neither is applied as a configuration change, for the reasons given there."
       - "Diagnosed the grid cells showing no access estimate that were queried in the same review, and recorded the explanation as a limitation (2026-09-08)."
       - "Published the missing Minneapolis validation report, which the collaborator could not find on the dashboard during round 2 (2026-09-08)."
+      - "Round 2C (November 2026): routes are now directed — one-way streets are ridden only with the flow; against the flow the bike is walked, counted at three times its length. The street network is now built from a dated OpenStreetMap extract (.pbf)."
     survey_feedback:
       - "Shirley Shiqin Liu (University of Minnesota): confirms LTS framework as well-established in the US (Mekuria, Furth & Nixon 2012); endorses NACTO protected lane standards as the primary definition of safe infrastructure."
       - "Recommends the 15-minute city / travel-time framework alongside distance thresholds; notes PeopleForBikes methodology uses 1.67 miles (≈2,700 m) as a practical maximum cycling trip distance."

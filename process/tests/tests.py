@@ -7428,6 +7428,138 @@ series:
         self.assertIn('/nonexistent/region.osm.pbf', str(stop.exception))
         self.assertIn('from_pbf: false', str(stop.exception))
 
+    def test_0_73_validation_route_direction(self):
+        """Validation routes flag one-way travel and refuse routes breaking its rules.
+
+        Round 2C (directed routing): a segment along a one-way street with the flow
+        is flagged ``ow``, against it ``cf`` (walked unless contraflow is permitted),
+        and ``direction_problems`` catches any route the costs should have made
+        impossible.
+        """
+        sys.modules.setdefault('ghsci', sys.modules['subprocesses.ghsci'])
+        import json
+
+        import _export_validation_routes as routes
+
+        def edge(oneway, contraflow, dismount=False):
+            return {
+                'length': 100.0,
+                'lts': 2,
+                'route_cost': 100.0,
+                'dismount': dismount,
+                'contraflow': contraflow,
+                'oneway': oneway,
+                'highway': 'residential',
+                'name': 'x',
+                'gj': json.dumps(
+                    {'type': 'LineString', 'coordinates': [[0, 0], [1, 0]]},
+                ),
+            }
+
+        lookup = {
+            (1, 2): edge(oneway=True, contraflow=False),  # with the flow
+            (2, 3): edge(oneway=True, contraflow=True),  # against it
+            (3, 4): edge(oneway=False, contraflow=False),  # two-way
+        }
+        segs, metres, _, walked, against = routes.build_segments(
+            [1, 2, 3, 4], lookup, {}, walk_contraflow=True,
+        )
+        self.assertEqual([s.get('ow') for s in segs], [1, None, None])
+        self.assertEqual([s.get('cf') for s in segs], [None, 1, None])
+        self.assertEqual([s['d'] for s in segs], [0, 1, 0])
+        self.assertEqual((metres, walked, against), (300.0, 100.0, 100.0))
+        # permitted contraflow is ridden, still flagged
+        segs, *_ = routes.build_segments(
+            [1, 2, 3], lookup, {}, walk_contraflow=False,
+        )
+        self.assertEqual([s['d'] for s in segs], [0, 0])
+
+        self.assertEqual(
+            routes.RIDE_ONLY_MEASURES, {'lts0', 'low_stress_ride'},
+        )
+        walked_cf = {'p': 1, 'cat': 'c', 'seg': [{'cf': 1, 'd': 1}]}
+        ridden_cf = {'p': 1, 'cat': 'c', 'seg': [{'cf': 1, 'd': 0}]}
+        ok = [{**walked_cf, 'meas': 'low_stress'}, {'p': 2, 'ok': False}]
+        self.assertEqual(routes.direction_problems(ok, 'dismount'), [])
+        for meas in ('low_stress', 'low_stress_ride'):
+            self.assertEqual(
+                routes.direction_problems(
+                    [{**ridden_cf, 'meas': meas}], 'permit',
+                ),
+                [],
+            )
+        for bad, mode in [
+            ({**walked_cf, 'meas': 'low_stress_ride'}, 'dismount'),
+            ({**walked_cf, 'meas': 'lts0'}, 'dismount'),
+            ({**walked_cf, 'meas': 'low_stress'}, 'prohibit'),
+            ({**ridden_cf, 'meas': 'danger_weighted'}, 'dismount'),
+        ]:
+            self.assertEqual(
+                len(routes.direction_problems([bad], mode)), 1, (bad, mode),
+            )
+
+    def test_0_75_validation_points_from(self):
+        """Earlier validation points re-route onto the nearest current sample point.
+
+        A rebuilt network regenerates the sample points, so Round 2's points are
+        recovered by position: each keeps its number and quadrant, records how far
+        it moved, and two snapping to the same current point stop the export.
+        """
+        sys.modules.setdefault('ghsci', sys.modules['subprocesses.ghsci'])
+        import pandas as pd
+
+        import _export_validation_routes as routes
+
+        candidates = pd.DataFrame(
+            {
+                'point_id': [10, 11, 12],
+                'px': [0.0, 100.0, 200.0],
+                'py': [0.0, 0.0, 0.0],
+            },
+        )
+        previous = pd.DataFrame(
+            {
+                'id': [1, 2],
+                'q': ['NW', 'SE'],
+                'x': [195.0, 3.0],
+                'y': [0.0, 4.0],
+            },
+        )
+        out = routes.match_points(previous, candidates)
+        self.assertEqual(list(out['id']), [1, 2])
+        self.assertEqual(list(out['point_id']), [12, 10])
+        self.assertEqual(list(out['quadrant']), ['NW', 'SE'])
+        self.assertEqual(list(out['snap_m']), [5.0, 5.0])
+        clash = previous.assign(x=[99.0, 101.0], y=[0.0, 0.0])
+        with self.assertRaises(SystemExit):
+            routes.match_points(clash, candidates)
+
+    def test_0_74_validation_report_contrast_order(self):
+        """The report presents contrasts strictest to most lenient (Round 2C).
+
+        The first configured pair stays the headline, marked by name; the order
+        shown follows MEASURE_ORDER, so 'without dismount' precedes 'with dismount'.
+        """
+        sys.modules.setdefault('ghsci', sys.modules['subprocesses.ghsci'])
+        import _cycling_validation_report as rep
+
+        configured = [
+            ['low_stress', 'danger_weighted'],
+            ['lts1', 'low_stress'],
+            ['low_stress', 'low_stress_ride'],
+        ]
+        headline, shown = rep.presentation_order(configured)
+        self.assertEqual(headline, ('low_stress', 'danger_weighted'))
+        self.assertEqual(rep.presentation_order([]), (None, []))
+        self.assertEqual(
+            shown,
+            [
+                ('lts1', 'low_stress'),
+                ('low_stress_ride', 'low_stress'),
+                ('low_stress', 'danger_weighted'),
+            ],
+        )
+
     def test_9_custom_open_space_supplement_and_replace(self):
         """Custom areas_of_interest public_open_space supplements or replaces OSM.
 

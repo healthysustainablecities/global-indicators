@@ -44,9 +44,15 @@ leg runs along the edge from the point to the destination.
 Usage (inside the ghsci container):
     /env/bin/python subprocesses/_export_validation_routes.py \
         "data/Cycling/Melbourne/Melbourne.yml" \
-        [--n-points 20] [--seed 42] [--outdir DIR]
+        [--n-points 20] [--seed 42] [--outdir DIR] [--points-from FILE]
 
 Writes ``<outdir>/<slug>_routes.json`` (default outdir /tmp/validation_tiles/<slug>).
+
+``--points-from`` re-routes the points of an earlier published routes file instead of
+drawing new ones, each moved to the nearest current sample point (``snap_m``), and
+writes ``<slug>_routes_round2pts.json``.  A rebuilt network regenerates the sample
+points, so the same seed does not redraw the same points; this lets a validator
+revisit the points they reviewed before (Round 2 -> 2C).
 """
 
 import argparse
@@ -129,7 +135,6 @@ def sample_points(r, n_points, seed):
     people actually live rather than spread over empty periphery.
     """
     rng = np.random.default_rng(seed)
-    grid = r.config['grid_summary']
     bounds = r.get_df(
         'SELECT ST_XMin(g) x0, ST_YMin(g) y0, ST_XMax(g) x1, ST_YMax(g) y1 '
         'FROM (SELECT ST_Extent(geom) g FROM urban_study_region) s',
@@ -137,24 +142,7 @@ def sample_points(r, n_points, seed):
     xmid = (bounds['x0'] + bounds['x1']) / 2
     ymid = (bounds['y0'] + bounds['y1']) / 2
 
-    pts = r.get_df(
-        f"""SELECT p.point_id, p.n1::bigint AS n1, p.n2::bigint AS n2,
-                   p.n1_distance, p.n2_distance, p.edge_ogc_fid,
-                   ST_X(ST_Transform(p.geom, 4326)) AS lon,
-                   ST_Y(ST_Transform(p.geom, 4326)) AS lat,
-                   ST_X(p.geom) AS px, ST_Y(p.geom) AS py,
-                   g.grid_id, COALESCE(g.pop_est, 0) AS pop_est
-            FROM urban_sample_points p
-            JOIN {grid} g ON ST_Intersects(g.geom, p.geom)
-            WHERE p.n1 IS NOT NULL
-            ORDER BY p.point_id""",
-    )
-    # ORDER BY: the point drawn within a cell is chosen by position, so without it the
-    # sample followed the scan order Postgres happened to use, and two exports from the
-    # same database could pick different points (seen in Barcelona, Round 3).
-    if pts.empty:
-        sys.exit('No sample points joined to the population grid.')
-
+    pts = _candidate_points(r)
     pts['quadrant'] = np.where(
         pts['py'] >= ymid,
         'N',
@@ -188,6 +176,90 @@ def sample_points(r, n_points, seed):
         out = out.iloc[:n_points]
     out.insert(0, 'id', range(1, len(out) + 1))
     return out
+
+
+def _candidate_points(r):
+    """Every sample point that can be drawn: on the network and in the grid."""
+    grid = r.config['grid_summary']
+    pts = r.get_df(
+        f"""SELECT p.point_id, p.n1::bigint AS n1, p.n2::bigint AS n2,
+                   p.n1_distance, p.n2_distance, p.edge_ogc_fid,
+                   ST_X(ST_Transform(p.geom, 4326)) AS lon,
+                   ST_Y(ST_Transform(p.geom, 4326)) AS lat,
+                   ST_X(p.geom) AS px, ST_Y(p.geom) AS py,
+                   g.grid_id, COALESCE(g.pop_est, 0) AS pop_est
+            FROM urban_sample_points p
+            JOIN {grid} g ON ST_Intersects(g.geom, p.geom)
+            WHERE p.n1 IS NOT NULL
+            ORDER BY p.point_id""",
+    )
+    # ORDER BY: the point drawn within a cell is chosen by position, so without it the
+    # sample followed the scan order Postgres happened to use, and two exports from the
+    # same database could pick different points (seen in Barcelona, Round 3).
+    if pts.empty:
+        sys.exit('No sample points joined to the population grid.')
+    return pts
+
+
+SNAP_WARN_M = 30  # the sample point interval: a farther snap may be another street
+
+
+def match_points(previous, candidates):
+    """Pair each previously published point with its nearest current candidate.
+
+    ``previous`` carries ``id``, ``q`` and region-CRS ``x``/``y``; ``candidates``
+    carries ``px``/``py`` (the frame ``_candidate_points`` returns).  Each match
+    keeps the previous ``id`` and quadrant label, so answers keyed by point number
+    carry across, and records ``snap_m``, the distance moved.  Two previous points
+    snapping to the same candidate would merge two answers into one, so that stops.
+    """
+    from scipy.spatial import cKDTree
+
+    tree = cKDTree(candidates[['px', 'py']].to_numpy(dtype=float))
+    dist, idx = tree.query(previous[['x', 'y']].to_numpy(dtype=float))
+    if len(set(idx)) < len(idx):
+        dup = previous['id'][pd.Series(idx).duplicated(keep=False).to_numpy()]
+        sys.exit(
+            'Previous points '
+            + ', '.join(str(int(i)) for i in dup)
+            + ' snap to the same current sample point.',
+        )
+    out = candidates.iloc[idx].reset_index(drop=True).copy()
+    out['quadrant'] = previous['q'].to_numpy()
+    out['snap_m'] = np.round(dist, 1)
+    out.insert(0, 'id', previous['id'].astype(int).to_numpy())
+    return out
+
+
+def points_from_file(r, path):
+    """The points of a previously published routes file, on the current network.
+
+    A rebuilt network regenerates the sample points, so the same seed no longer
+    draws the same points (Round 2 -> 2C).  Re-reviewing the earlier points lets a
+    validator revisit their answers; each is snapped to the nearest current sample
+    point joined to the population grid.
+    """
+    from pyproj import Transformer
+
+    with open(path) as f:
+        prev = json.load(f)
+    previous = pd.DataFrame(prev['points'])[['id', 'q', 'lon', 'lat']]
+    to_crs = Transformer.from_crs(
+        4326, int(r.config['crs']['srid']), always_xy=True,
+    )
+    previous['x'], previous['y'] = to_crs.transform(
+        previous['lon'].to_numpy(), previous['lat'].to_numpy(),
+    )
+    out = match_points(previous, _candidate_points(r))
+    far = out[out['snap_m'] > SNAP_WARN_M]
+    for _, p in far.iterrows():
+        print(
+            f"  point {int(p['id'])} moved {p['snap_m']:.0f} m to the nearest "
+            'current sample point',
+            flush=True,
+        )
+    source = {'generated': prev.get('generated'), 'seed': prev.get('seed')}
+    return out, source
 
 
 # ------------------------------------------------------ connection legs
@@ -549,6 +621,7 @@ def fetch_edges(r, pairs, measure):
                     'route_cost': float(route_cost),
                     'dismount': bool(row.foot_dismount),
                     'contraflow': against,
+                    'oneway': oneway,
                     'highway': row.highway,
                     'name': row.name,
                     'gj': row.gj,
@@ -606,7 +679,9 @@ def build_segments(
 
     A segment travelled against a one-way street is flagged ``cf``.  It is walked
     (``d``, and counted in the dismount distance) when ``walk_contraflow``, which is
-    the case unless the region permits contraflow riding.
+    the case unless the region permits contraflow riding.  A segment travelled along
+    a one-way street *with* the flow is flagged ``ow``, so the dashboard can show that
+    a route keeps to the legal direction.
 
     Returns ``(segments, metres, cost, dismount metres, contraflow metres)``.
     """
@@ -643,6 +718,8 @@ def build_segments(
         }
         if against:
             seg['cf'] = 1
+        elif e.get('oneway'):
+            seg['ow'] = 1
         segs.append(seg)
     return (
         segs,
@@ -653,8 +730,47 @@ def build_segments(
     )
 
 
+# measures that must be *ridden* throughout: no arc against a one-way street
+RIDE_ONLY_MEASURES = {
+    k for k, m in MEASURES.items() if m['cost'] == 'cost_ride_ft'
+}
+
+
+def direction_problems(routes, contraflow_mode):
+    """Routes whose travel direction breaks the region's one-way rules.
+
+    The routing costs make each of these impossible, so any found means the exported
+    routes do not describe the costs the indicators used (stale cost columns, or a
+    segment resolved to the wrong parallel edge).  Rules, per ``contraflow``:
+
+    * under ``permit`` one-way streets are ignored, so any direction is valid;
+    * a ride-only measure (``RIDE_ONLY_MEASURES``) never travels against the flow;
+    * under ``prohibit`` no measure does;
+    * under ``dismount`` a segment against the flow is always walked (``d``).
+
+    Returns a list of short descriptions, empty when every route complies.
+    """
+    problems = []
+    if contraflow_mode == 'permit':
+        return problems
+    for rt in routes:
+        for i, s in enumerate(rt.get('seg') or []):
+            if not s.get('cf'):
+                continue
+            where = f"point {rt['p']} {rt['meas']}/{rt['cat']} segment {i}"
+            if rt['meas'] in RIDE_ONLY_MEASURES:
+                problems.append(f'{where}: ride-only route against a one-way street')
+            elif contraflow_mode == 'prohibit':
+                problems.append(f'{where}: against a one-way street under prohibit')
+            elif contraflow_mode == 'dismount' and not s.get('d'):
+                problems.append(f'{where}: ridden against a one-way street')
+    return problems
+
+
 # ------------------------------------------------------------------- export
-def export(codename, n_points, seed, outdir, contraflow=None):  # noqa: C901
+def export(  # noqa: C901
+    codename, n_points, seed, outdir, contraflow=None, points_from=None,
+):
     r = ghsci.Region(codename)
     config = cycling_config(r)
     if config is None:
@@ -714,7 +830,13 @@ def export(codename, n_points, seed, outdir, contraflow=None):  # noqa: C901
     )
     _build_dest_table(r, [by_name[t['spec']] for t in targets])
 
-    pts = sample_points(r, n_points, seed)
+    # points_from: re-route an earlier published file's points (Round 2 -> 2C), so
+    # a validator can revisit them; written alongside, not over, the new draw
+    source = None
+    if points_from:
+        pts, source = points_from_file(r, points_from)
+    else:
+        pts = sample_points(r, n_points, seed)
     conns = origin_connectors(r, pts)
     print(
         f'{r.name}: {len(pts)} sampled points, '
@@ -861,18 +983,36 @@ def export(codename, n_points, seed, outdir, contraflow=None):  # noqa: C901
                 if info is not None:
                     rt['dest'] = info
 
+    problems = direction_problems(routes, contraflow_mode)
+    if problems:
+        sys.exit(
+            f'{len(problems)} route segment(s) break the one-way rules for '
+            f"contraflow '{contraflow_mode}' (routes not written):\n  "
+            + '\n  '.join(problems[:20]),
+        )
+
     out = {
         'name': r.name,
         'slug': slug,
         'codename': codename,
         'generated': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-        'seed': seed,
+        'seed': seed if source is None else source['seed'],
         'n_points': len(pts),
         'sampling': (
             'quadrants of the urban study region; cells drawn with '
             'probability proportional to grid-cell population (PPS), '
             'one sample point per drawn cell'
+        )
+        + (
+            ''
+            if source is None
+            else '; the points of the routes file generated '
+            f"{source['generated']}, each moved to the nearest current "
+            'sample point'
         ),
+        # 'new': drawn for this export; 'round2': an earlier file's points re-routed
+        'point_set': 'new' if source is None else 'round2',
+        'points_from': source,
         'max_band_m': MAX_BAND,
         # how one-way streets were treated; routes exported before this was recorded
         # were routed undirected and may ride against the flow
@@ -904,6 +1044,9 @@ def export(codename, n_points, seed, outdir, contraflow=None):  # noqa: C901
                 'lon': round(float(p['lon']), COORD_DP),
                 'lat': round(float(p['lat']), COORD_DP),
                 'pop': round(float(p['pop_est']), 1),
+                **(
+                    {'snap_m': float(p['snap_m'])} if 'snap_m' in p else {}
+                ),
                 # connection legs to each terminal node, in travel order from the point
                 'conn': {
                     k: _orient(
@@ -922,7 +1065,8 @@ def export(codename, n_points, seed, outdir, contraflow=None):  # noqa: C901
         ],
         'routes': routes,
     }
-    path = f'{outdir}/{slug}_routes.json'
+    suffix = '' if source is None else '_round2pts'
+    path = f'{outdir}/{slug}_routes{suffix}.json'
     with open(path, 'w') as f:
         json.dump(out, f, separators=(',', ':'))
     reach = sum(1 for x in routes if x['ok'])
@@ -939,5 +1083,11 @@ if __name__ == '__main__':
     ap.add_argument('--n-points', type=int, default=20)
     ap.add_argument('--seed', type=int, default=42)
     ap.add_argument('--outdir', default=None)
+    ap.add_argument(
+        '--points-from',
+        default=None,
+        help='an earlier routes JSON whose points to re-route (writes '
+        '<slug>_routes_round2pts.json)',
+    )
     a = ap.parse_args()
-    export(a.codename, a.n_points, a.seed, a.outdir)
+    export(a.codename, a.n_points, a.seed, a.outdir, points_from=a.points_from)

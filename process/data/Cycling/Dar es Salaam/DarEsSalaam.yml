@@ -158,6 +158,7 @@ cycling_indicators:
       - "Made a first pass implementation of the Dar es Salaam analysis"
       - "Set up a companion custom-data sensitivity analysis (DarEsSalaamCustom.yml) pooling Climate Risk Database destinations with OpenStreetMap, per the local collaborator's data recommendations (2026-07-15)."
       - "Searched for GTFS data (2026-09-13): no public feed was found. DART BRT schedules are published only through the proprietary Dar City Navigator app (not GTFS), the World Bank-supported daladala GTFS mapping (2016) was never publicly released, and no Dar es Salaam feed was found through DigitalTransport4Africa, the Mobility Database, Transitland or web searches. The frequent-service (strict) public transport variant therefore remains unevaluated."
+      - "Round 2C (November 2026): routes are now directed — one-way streets are ridden only with the flow; against the flow the bike is walked, counted at three times its length. The street network is now built from a dated OpenStreetMap extract (.pbf)."
     survey_feedback:
       - "Msilikale Msilanga (University of Turku / OpenMap Development Tanzania): highlights importance of considering motorcycles (bodaboda) sharing cycling infrastructure and adds that traffic stress includes motorcycles/Bajajs in bike lanes, informal parking, and absence of bike traffic signals."
       - "Recommends access thresholds of 10–20 min cycling on low-stress streets for schools, clinics, and jobs; and 5–10 min walking for basic needs."

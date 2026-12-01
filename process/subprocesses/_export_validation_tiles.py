@@ -2,10 +2,13 @@
 
 Produces the per-layer newline-delimited GeoJSON inputs for building a single
 <slug>.pmtiles vector-tile archive per city (via tippecanoe, run separately),
-for the round-2 interactive validation site.
+for the interactive validation site (Round 2, updated for the directed network in
+Round 2C).
 
 Layers exported (EPSG:4326):
-    lts          edges with an LTS rating + popup attributes
+    lts          edges with an LTS rating + popup attributes, and ``ow`` (1 one-way
+                 for cycling, 2 one-way for motor traffic only, 0 two-way); one-way
+                 edges are digitised in their legal direction, for map arrows
     grid         100m indicators grid, headline cycling access + distance columns
     destinations point destinations (dest_name / dest_name_full)
     pos_any      public open space entry lines (any), + aos_ha (open space size)
@@ -47,18 +50,27 @@ from _accessibility_spec import (  # noqa: E402
     usable_destination_specs,
 )
 
+from _cycling_accessibility import resolve_trip_direction  # noqa: E402
+from _cycling_lts_network import (  # noqa: E402
+    CONTRAFLOW_DEFAULT,
+    DISMOUNT_WEIGHT,
+    ONEWAY_TRUE,
+    cycling_config,
+)
+
 # slugify is shared with _cycling_validation_report
 from _utils import slugify  # noqa: E402
 
-# Grid measure families ('' = danger-weighted, 'safe_' = fully low-stress LTS 1-2
-# route, 'lts1_' = LTS 1 only, 'ride_' = low-stress ridden throughout, no dismount)
-# x destination categories x distance thresholds.  'dmgap_' is not a routed measure
-# but the paired safe_-vs-ride_ contrast: the percentage of a cell's sample points
-# whose access exists only because the rider may dismount and walk, plus (under its
-# own avg_cycle_extra_ prefix) the mean extra riding distance needed to avoid it.
-# Only columns that exist in the region database are exported; the viewer reads
-# manifest.json grid_columns to know which permutations a city supports.
-GRID_FAMILIES = ['', 'safe_', 'lts1_', 'ride_']
+# Grid measure families x destination categories x distance thresholds, strictest
+# to most lenient: 'lts1_' = LTS 1 only, 'ride_' = low-stress (LTS 1-2) ridden
+# throughout, no dismount, 'safe_' = low-stress allowing dismount, '' = stress
+# penalty (whole network, LTS 3-4 length penalised).  'dmgap_' is not a routed
+# measure but the paired ride_-vs-safe_ contrast: the percentage of a cell's sample
+# points whose access exists only because the rider may dismount and walk, plus
+# (under its own avg_cycle_extra_ prefix) the mean extra riding distance needed to
+# avoid it.  Only columns that exist in the region database are exported; the viewer
+# reads manifest.json grid_columns to know which permutations a city supports.
+GRID_FAMILIES = ['lts1_', 'ride_', 'safe_', '']
 DMGAP_FAMILY = 'dmgap_'
 GRID_CATEGORIES = [
     'fresh_food_market',
@@ -89,6 +101,52 @@ EDGE_COLUMNS = [
     'foot_dismount',
     'length',
 ]
+
+# SQL list of the OpenStreetMap ``oneway`` values read as one-way (as
+# _cycling_lts_network.edge_is_oneway reads them)
+_ONEWAY_SQL = ', '.join(f"'{v}'" for v in sorted(ONEWAY_TRUE))
+
+
+def oneway_edges_sql(edge_cols, has_osm_oneway):
+    """SQL for the ``lts`` layer: edge attributes, one-way class ``ow``, geometry.
+
+    ``ow`` is 1 where the edge is one-way for a person riding (``bike_oneway``, which
+    already excludes ways where contraflow cycling is permitted), 2 where it is
+    one-way for motor traffic only (tagged one-way, but cycling is permitted both
+    ways), and 0 otherwise.  Only rideable edges are classed.
+
+    The dashboard draws one-way arrows along the line as digitised, but edge geometry
+    is not reliably digitised from "from" to "to" (see fetch_nodes in
+    _export_validation_routes.py).  So a one-way edge's geometry is reversed where its
+    end, rather than its start, lies nearer the node its legal direction leaves from
+    -- "from" when ``bike_fwd_from_to``, otherwise "to".  First and last vertices are
+    taken over all parts, so a MultiLineString is judged by its overall ends.
+    """
+    cols = ', '.join(f'e.{c}' for c in edge_cols)
+    motor_only = (
+        f"WHEN lower(e.oneway::text) IN ({_ONEWAY_SQL}) THEN 2"
+        if has_osm_oneway
+        else ''
+    )
+    return f"""
+        WITH e AS (
+            SELECT e.*,
+                   CASE WHEN NOT COALESCE(e.bike_permitted, false) THEN 0
+                        WHEN COALESCE(e.bike_oneway, false) THEN 1
+                        {motor_only}
+                        ELSE 0 END AS ow,
+                   CASE WHEN COALESCE(e.bike_fwd_from_to, true)
+                        THEN e."from" ELSE e."to" END AS legal_start
+            FROM edges e WHERE e.lvl_traf_stress IS NOT NULL
+        )
+        SELECT {cols}, ROUND(e.length::numeric) AS length_m, e.ow,
+               CASE WHEN e.ow = 1 AND n.geom IS NOT NULL
+                     AND ST_Distance(
+                           ST_EndPoint(ST_GeometryN(e.geom, ST_NumGeometries(e.geom))),
+                           n.geom)
+                       < ST_Distance(ST_StartPoint(ST_GeometryN(e.geom, 1)), n.geom)
+                    THEN ST_Reverse(e.geom) ELSE e.geom END AS geom
+        FROM e LEFT JOIN nodes n ON n.osmid = e.legal_start"""
 
 
 def existing_columns(r, table):
@@ -175,6 +233,43 @@ def city_profile(r):
             cat: round(100 * km.get(cat, 0.0) / total, 2) if total else None
             for cat in ('1', '2', '3', '4', 'dismount', 'excluded')
         },
+        'oneway': oneway_profile(r),
+    }
+
+
+def oneway_profile(r):
+    """Rideable length that is one-way, as _diag_oneway.oneway_extent counts it.
+
+    ``oneway_km`` is one-way for a person riding (``bike_oneway``); ``motor_only_km``
+    is tagged one-way but open to contraflow cycling.  Shares are of rideable length.
+    """
+    has_osm = 'oneway' in existing_columns(r, 'edges')
+    motor = (
+        f"""SUM(length) FILTER (WHERE NOT COALESCE(bike_oneway, false)
+                AND lower(oneway::text) IN ({_ONEWAY_SQL}))"""
+        if has_osm
+        else '0'
+    )
+    # COALESCE: a SUM over no rows (e.g. a city with no motor-only one-way streets) is
+    # NULL, which arrives as pd.NA, and `pd.NA or 0` raises rather than giving 0.
+    row = r.get_df(
+        f"""SELECT COALESCE(SUM(length), 0) / 1000.0 AS rideable_km,
+                   COALESCE(SUM(length) FILTER (WHERE COALESCE(bike_oneway, false)), 0)
+                       / 1000.0 AS oneway_km,
+                   COALESCE({motor}, 0) / 1000.0 AS motor_only_km
+            FROM edges WHERE bike_permitted IS TRUE""",
+    ).iloc[0]
+    rideable = float(row['rideable_km'])
+    oneway = float(row['oneway_km'])
+    motor_only = float(row['motor_only_km'])
+    return {
+        'rideable_km': round(rideable, 1),
+        'oneway_km': round(oneway, 1),
+        'oneway_pct': round(100 * oneway / rideable, 1) if rideable else None,
+        'motor_only_km': round(motor_only, 1),
+        'motor_only_pct': (
+            round(100 * motor_only / rideable, 1) if rideable else None
+        ),
     }
 
 
@@ -257,13 +352,33 @@ def export(codename, outdir=None):
 
     print(f'{r.name} -> {outdir}', flush=True)
 
-    edge_cols = [c for c in EDGE_COLUMNS if c in existing_columns(r, 'edges')]
+    edge_existing = existing_columns(r, 'edges')
+    missing = {'bike_oneway', 'bike_fwd_from_to'} - edge_existing
+    if missing:
+        sys.exit(
+            f'edges has no {", ".join(sorted(missing))} column: this region was '
+            'analysed before directed routing (Round 2C).  Re-run '
+            '_cycling_lts_network (or the full analysis) before exporting tiles.',
+        )
+    edge_cols = [c for c in EDGE_COLUMNS if c in edge_existing]
     lts = r.get_gdf(
-        f"""SELECT {', '.join(edge_cols)},
-                   ROUND(length::numeric) AS length_m, geom
-            FROM edges WHERE lvl_traf_stress IS NOT NULL""",
+        oneway_edges_sql(edge_cols, 'oneway' in edge_existing),
     ).drop(columns=['length'], errors='ignore')
+    lts['ow'] = lts['ow'].fillna(0).astype(int)
     record('lts', lts)
+    # how the region routes, so the dashboard can explain one-way streets (the
+    # same reading of the configuration as _export_validation_routes.export)
+    routing_config = cycling_config(r) or {}
+    manifest['routing'] = {
+        'directed': True,
+        'contraflow': str(
+            routing_config.get('contraflow', CONTRAFLOW_DEFAULT),
+        ).lower(),
+        'trip_direction': resolve_trip_direction(routing_config),
+        'dismount_weight': float(
+            routing_config.get('dismount_weight', DISMOUNT_WEIGHT),
+        ),
+    }
 
     g_cols = grid_columns(r, categories)
     # integer values (pct 0-100, distances in m): halves tile size via value dedup

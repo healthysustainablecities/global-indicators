@@ -306,6 +306,7 @@ cycling_indicators:
     actions:
       - "Restricted the study region to the urban portion of its administrative boundary using the GHSL Urban Centre Database R2024A urban centres (urban_intersection: true), the one definition of urban now applied to every study region so that results are compared across cities on a consistent basis (2026-09-13). The analysed urban area is about 811 km² of the 1,493 km² CDMX boundary; the largely rural southern alcaldías (conservation land in Tlalpan, Milpa Alta and Xochimilco) are no longer analysed. Mexico City proper is now the configuration carried forward for Mexico City."
       - "Configured as sensitivity contrast to the greater metropolitan analysis (2026-07-13), following collaborator discussion of whether to restrict to 'Mexico City proper' given official data coverage constraints."
+      - "Round 2C (November 2026): routes are now directed — one-way streets are ridden only with the flow; against the flow the bike is walked, counted at three times its length. The street network is now built from a dated OpenStreetMap extract (.pbf)."
     survey_feedback:
       - "Eugen Resendiz & Rodrigo Leal (Tec de Monterrey): recommend using NOM-004-SEDATU-2023 and the Guía de Diseño Ciclista CDMX as the standard for defining safe cycling infrastructure (physical separation, intersection treatments, width, continuity)."
       - "Highlight CDMX open datasets for validation: BISIGET cycling infrastructure map, Datos Abiertos CDMX cycling network, collision records (SSC base ampliada)."

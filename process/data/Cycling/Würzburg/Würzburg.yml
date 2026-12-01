@@ -150,6 +150,7 @@ cycling_indicators:
       - "Restricted the study region to the urban portion of its administrative boundary using the GHSL Urban Centre Database R2024A urban centres (urban_intersection: true), the one definition of urban now applied to every study region so that results are compared across cities on a consistent basis (2026-09-13). The analysed urban area is about 33 km² of the 88 km² city boundary."
       - "Implemented sensitivity analysis to evaluate access to fresh food excluding bakeries ('shop' key with value of 'bakery' or 'pastry')"
       - "Took care to ensure bicycle only network segments that do not permit foot traffic were included, and to allow for some dismount foot travel to allow routing for both origins and shops where bicycle riding is not permitted (note: this has time implications that we should investigate further)"
+      - "Round 2C (November 2026): routes are now directed — one-way streets are ridden only with the flow; against the flow the bike is walked, counted at three times its length. The street network is now built from a dated OpenStreetMap extract (.pbf)."
     survey_feedback:
       - "Ariane Droin (University of Würzburg): highlights the concept of 'Fahrradstraße' (shared street with bicycle priority) as a Germany-specific infrastructure type not currently captured in the LTS classification."
       - "Has access to city-supplied traffic load and speed data (cars/trucks, 5-minute intervals at traffic lights) that could supplement LTS calibration for Würzburg."

@@ -215,6 +215,7 @@ cycling_indicators:
       - "Searched for GTFS data (2026-09-13): no official or community feed was found for Suzhou's metro, tram, BRT or bus services (none listed in the Mobility Database or Transitland, and none found in English or Chinese web searches), so pt_frequent remains uncalculated. A pending query for Lin Lin is whether local timetable data could be obtained."
       - "Added the continuous-ride contrast ([low_stress_ride, low_stress]) and dismount priority link ranking, so Suzhou reports where low-stress access depends on getting off and walking the bike (2026-09-09)."
       - "Configured graduated accessibility contrasts ([low_stress, danger_weighted] and [lts1, low_stress]); the danger-weighted measure may also better reflect mixed conventional/e-bike populations than the binary low-stress threshold (software enhancement, 2026-07)."
+      - "Round 2C (November 2026): routes are now directed — one-way streets are ridden only with the flow; against the flow the bike is walked, counted at three times its length. The street network is now built from a dated OpenStreetMap extract (.pbf)."
     survey_feedback:
       - "Lin Lin (XJTLU): highlights the growing prevalence of e-bikes in Chinese cities (including Suzhou) as an important consideration; suggests the LTS framework may need adaptation for mixed cyclist populations (conventional and electric bikes)."
       - "Recommends Baidu Maps as a more accurate and up-to-date source than OpenStreetMap for cycling infrastructure and points of interest in Suzhou/China."

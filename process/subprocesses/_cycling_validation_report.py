@@ -3,7 +3,7 @@
 Produces a self-contained HTML report for a study region analysed with the GHSCI
 cycling workflow. It is the written companion to the Validation activity on the
 interactive dashboard, where collaborators now record their whole Round 2
-response: Part A judges a sample of points under each network scenario, Part B
+response (updated in Round 2C for directed routing over one-way streets): Part A judges a sample of points under each network scenario, Part B
 asks for one overall verdict per scenario, and Part C rates the network,
 distance and destination choices and ranks result formats. This report supplies
 the statistics, comparisons and case studies those judgements rest on, and each
@@ -64,6 +64,11 @@ from _accessibility_spec import (  # noqa: E402
     effective_config,
     redefined_destinations,
 )
+from _cycling_lts_network import (  # noqa: E402
+    CONTRAFLOW_DEFAULT,
+    DISMOUNT_WEIGHT,
+)
+from _export_validation_tiles import oneway_profile  # noqa: E402
 from _utils import (  # noqa: E402  (shared with _export_validation_tiles)
     slugify,
 )
@@ -220,6 +225,26 @@ def _table_row_order(available_names):
         result.append((name, CUSTOM_GROUP, CUSTOM_GROUP not in seen))
         seen.add(CUSTOM_GROUP)
     return result
+
+
+def _measure_rank(measure):
+    """Position of a measure from strictest to most lenient (MEASURE_ORDER)."""
+    return MEASURE_ORDER.index(measure) if measure in MEASURE_ORDER else 99
+
+
+def presentation_order(contrasts):
+    """Contrast pairs as presented: strictest to most lenient, within and across.
+
+    Returns ``(headline, ordered)``: the first configured pair (the established
+    headline contrast, reordered within itself) and every pair as a tuple, sorted by
+    the MEASURE_ORDER rank of its members.
+    """
+    pairs = [tuple(sorted(pair, key=_measure_rank)) for pair in contrasts]
+    ordered = sorted(
+        dict.fromkeys(pairs),
+        key=lambda pair: [_measure_rank(m) for m in pair],
+    )
+    return (pairs[0] if pairs else None), ordered
 
 
 def _pct_col_sort_key(col):
@@ -435,10 +460,15 @@ class Report:
         self.distances = [
             int(d) for d in self.cycling_cfg.get('distances', [2000, 5000])
         ]
-        # configured accessibility contrasts (ordered measure pairs); the first is the
-        # established headline contrast, later pairs render as alternative contrasts
-        # below it for each reporting item
-        self.contrasts = resolve_contrasts(self.cycling_cfg)
+        # configured accessibility contrasts (ordered measure pairs); the first
+        # configured is the established headline contrast.  They are *presented*
+        # strictest to most lenient (by MEASURE_ORDER, within and across pairs), so a
+        # reader meets the measures as a trajectory of leniency -- LTS 1, then LTS 1-2
+        # ridden without dismount, then with dismount, then the stress penalty -- and
+        # the headline is marked by name rather than by position.
+        self.headline, self.contrasts = presentation_order(
+            resolve_contrasts(self.cycling_cfg),
+        )
         self.measures = resolve_measures(self.cycling_cfg)
         # The standard labels and destination overlays, extended with the region's
         # own measures (custom destinations, combined-access sets and activity-centre
@@ -609,6 +639,17 @@ class Report:
         """
         present = {split_measure_col(c, base)[0] for c in cols}
         return [pair for pair in self.contrasts if set(pair) <= present]
+
+    def contrast_title(self, ma, mb):
+        """Bold lead naming a contrast, marking the configured headline one."""
+        kind = (
+            'Headline contrast'
+            if (ma, mb) == self.headline
+            else 'Sensitivity contrast'
+        )
+        return (
+            f'<b>{kind}: {MEASURES[ma]["label"]} vs {MEASURES[mb]["label"]}.</b>'
+        )
 
     def cycling_runtime(self):
         """Latest recorded run time (minutes) of each cycling calculation step.
@@ -1050,8 +1091,64 @@ class Report:
                 fig,
                 f'{r.name}: network by cycling category (walkable-only footways and links closed to bicycles drawn thin, beneath the rideable network; higher-stress roads on top)',
             )
+            + self.oneway_paragraph()
         )
         self.parts.append(html)
+
+    def oneway_paragraph(self):
+        """How one-way streets are routed in this region (Round 2C), with their extent.
+
+        Empty for a database analysed before directed routing (no ``bike_oneway``).
+        """
+        if 'bike_oneway' not in set(
+            self.r.get_df(
+                'SELECT column_name FROM information_schema.columns '
+                "WHERE table_schema = 'public' AND table_name = 'edges'",
+            )['column_name'],
+        ):
+            return ''
+        p = oneway_profile(self.r)
+        mode = str(
+            self.cycling_cfg.get('contraflow', CONTRAFLOW_DEFAULT),
+        ).lower()
+        weight = float(self.cycling_cfg.get('dismount_weight', DISMOUNT_WEIGHT))
+        against = {
+            'dismount': (
+                'it is ridden only with the flow. To travel against it the rider'
+                ' walks the bike, counted at'
+                f' {weight:g}&times; its length, as for a footway; the measures'
+                ' ridden throughout without dismount cannot use it against the'
+                ' flow at all'
+            ),
+            'prohibit': (
+                'it is travelled only with the flow, under every measure: walking'
+                ' the bike against the flow is not counted'
+            ),
+            'permit': (
+                'for this run it is nonetheless ridden both ways, as in the'
+                ' earlier undirected routing (a sensitivity setting)'
+            ),
+        }.get(mode, 'it is ridden only with the flow')
+        motor = (
+            f' A further <b>{p["motor_only_km"]:,.0f}&nbsp;km'
+            f' ({p["motor_only_pct"]:.1f}%)</b> is one-way for motor traffic but'
+            ' signed for two-way cycling (a contraflow lane or exemption) and is'
+            ' ridden both ways.'
+            if p['motor_only_km']
+            else ''
+        )
+        return (
+            '<h3>One-way streets (directed routing, Round 2C)</h3>'
+            f'<p>Routes are <b>directed</b>. <b>{p["oneway_km"]:,.0f}&nbsp;km'
+            f' ({p["oneway_pct"] or 0:.1f}% of the rideable network)</b> is one-way'
+            f' for a person riding: {against}.{motor} Routes before Round 2C were'
+            ' undirected and could ride against the flow, so they overstated access'
+            ' most where one-way streets are common. On the dashboard, show the'
+            ' LTS network, switch on <i>Show directed traffic arrows</i> beneath it'
+            ' and zoom in to see the legal direction of'
+            ' each one-way link; the routes in the Validation activity are drawn'
+            ' with their direction of travel.</p>'
+        )
 
     # ------------------------------------------------------------ destinations
     def destinations(self):
@@ -1173,7 +1270,7 @@ class Report:
             f' way, and <b>{int(net.stair_excluded):,}</b> staircase or corridor links'
             ' are excluded from routing altogether.</p>'
             + self.map_hint(
-                'set <i>Colour by</i> to <b>Dismount dependence (with vs without)</b>'
+                'set <i>Colour by</i> to <b>Dismount dependence (without vs with)</b>'
                 ' to shade each grid cell by how much of its access disappears when'
                 ' the rider may not dismount, and switch on <i>Dismount priority'
                 ' links</i> to see the individual walked links. Bright cells with a'
@@ -1324,22 +1421,18 @@ class Report:
 
         contrasts = self.available_contrasts(cols, 'pop_pct_access_cycle_')
         if not contrasts:
-            contrasts = self.contrasts[:1]
-        ma, mb = contrasts[0]
+            contrasts = [self.headline]
         tables = (
-            f'<p>Estimated share of the region\'s population with access to each'
-            f' destination type within the network distance thresholds, comparing'
-            f' the <b>{MEASURES[ma]["label"].lower()}</b> and'
-            f' <b>{MEASURES[mb]["label"].lower()}</b> measures.</p>'
-            + contrast_table(ma, mb)
+            '<p>Estimated share of the region\'s population with access to each'
+            ' destination type within the network distance thresholds. Each table'
+            ' juxtaposes two access measures; the tables run from the strictest'
+            ' routing assumption to the most lenient.</p>'
         )
-        for ma, mb in contrasts[1:]:
+        for ma, mb in contrasts:
             tables += (
-                f'<p><b>Alternative contrast (sensitivity):'
-                f' {MEASURES[ma]["label"]} vs {MEASURES[mb]["label"]}.</b>'
-                f' The same population-access results, juxtaposing the'
-                f' {MEASURES[ma]["label"].lower()} measure against the'
-                f' {MEASURES[mb]["label"].lower()} measure.</p>'
+                f'<p>{self.contrast_title(ma, mb)} Comparing the'
+                f' {MEASURES[ma]["label"].lower()} measure (left of each pair)'
+                f' with the {MEASURES[mb]["label"].lower()} measure.</p>'
                 + contrast_table(ma, mb)
             )
         dist_table = self._distance_table()
@@ -1535,20 +1628,19 @@ class Report:
 
         contrasts = self.available_contrasts(dcols, 'pop_avg_cycle_dist_')
         if not contrasts:
-            contrasts = self.contrasts[:1]
+            contrasts = [self.headline]
         html = (
             '<p><b>Average distance to the nearest destination</b> (new'
             ' post-validation metric): population-weighted mean network distance'
             ' among residents able to reach each destination type, by each'
-            ' access measure. Note that the measure columns have different'
-            ' denominators (each averages over the residents reachable under'
-            ' that measure).</p>' + contrast_table(*contrasts[0])
+            ' access measure, strictest first. Note that the measure columns have'
+            ' different denominators (each averages over the residents reachable'
+            ' under that measure).</p>'
         )
-        for ma, mb in contrasts[1:]:
-            html += (
-                f'<p><b>Alternative contrast (sensitivity):'
-                f' {MEASURES[ma]["label"]} vs {MEASURES[mb]["label"]}.</b></p>'
-                + contrast_table(ma, mb)
+        for ma, mb in contrasts:
+            html += f'<p>{self.contrast_title(ma, mb)}</p>' + contrast_table(
+                ma,
+                mb,
             )
         return html
 
@@ -1701,7 +1793,7 @@ class Report:
         pct_cols = [c for c in cols if c.startswith('pct_access_cycle_')]
         contrasts = self.available_contrasts(pct_cols, 'pct_access_cycle_')
         if not contrasts:
-            contrasts = self.contrasts[:1]
+            contrasts = [self.headline]
         contrast_measures = [
             m for m in MEASURE_ORDER if any(m in pair for pair in contrasts)
         ]
@@ -1743,7 +1835,7 @@ class Report:
         imgs = ''
         for name in wanted_names:
             label = self.labels[name]
-            for ci, (ma, mb) in enumerate(contrasts):
+            for ma, mb in contrasts:
                 fig, axes = plt.subplots(1, 2, figsize=(18, 9))
                 caption_stats = []
                 for ax, measure in [(axes[0], ma), (axes[1], mb)]:
@@ -1791,7 +1883,9 @@ class Report:
                         caption_stats.append(
                             meas_label + ': ' + '; '.join(dist_stats),
                         )
-                alt = ' (alternative contrast)' if ci else ''
+                alt = (
+                    '' if (ma, mb) == self.headline else ' (sensitivity contrast)'
+                )
                 fig.suptitle(
                     f'{self.r.name}: {label} — isochrone access bands{alt}',
                     fontsize=12,
@@ -2211,7 +2305,11 @@ class Report:
 
     # -------------------------------------------------------- feedback guide
     def feedback_guide(self):
-        """Append guidance for completing the round 2 validation activity."""
+        """Append guidance for completing the Round 2 (2C) validation activity."""
+        # the route assessment judges every computed measure, as the routes exporter
+        # emits them (MEASURE_ORDER filtered by resolve_measures)
+        n = len(self.measures)
+        n_scenarios = {2: 'two', 3: 'three', 4: 'four', 5: 'five'}.get(n, str(n))
         provenance = self.validation_cfg.get('provenance') or []
         limitations = self.validation_cfg.get('limitations') or []
         actions = self.validation_cfg.get('actions') or []
@@ -2249,8 +2347,10 @@ class Report:
         <table><thead><tr><th>Part</th><th>What it asks</th><th>Where to look here</th></tr></thead>
         <tbody>
         <tr><td><b>A</b> &mdash; sample points</td>
-        <td>Twenty points across the city, each judged under all four network
-        scenarios: do the routes drawn represent access well? If not, why not.</td>
+        <td>Twenty points across the city, each judged under all {n_scenarios} network
+        scenarios, strictest first: do the routes drawn represent access well,
+        including keeping to the legal direction of one-way streets? If not, why
+        not.</td>
         <td><a href="#sec-city">City-level results</a>, the
         <a href="#sec-grid">isochrone maps</a> and the
         <a href="#sec-cases">case studies</a>.</td></tr>
