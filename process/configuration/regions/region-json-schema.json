@@ -1089,6 +1089,7 @@
                     "properties": {
                       "variable": {"type": "string"},
                       "polarity": {"enum": ["positive", "negative", null]},
+                      "goalposts": {"type": ["object", "null"], "properties": {"min": {"type": "number"}, "max": {"type": "number"}}, "required": ["min", "max"], "description": "Goalposts of the swapped variable, where they differ from the replaced indicator's: needed when its units differ, as on the 0-100 scale."},
                       "label": {"type": ["string", "object", "null"]},
                       "walk": {"type": ["number", "null"]},
                       "heat": {"type": ["array", "null"], "items": {"type": "string"}},

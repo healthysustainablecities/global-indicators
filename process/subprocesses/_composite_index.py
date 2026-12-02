@@ -485,6 +485,26 @@ def stepped_score(distance, steps, beyond):
     return out
 
 
+def _goalposts(goalposts, what):
+    """Fixed goalposts as ``{'min', 'max'}``, or None where none are given."""
+    if goalposts is None:
+        return None
+    try:
+        goalposts = {
+            'min': float(goalposts['min']),
+            'max': float(goalposts['max']),
+        }
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(
+            f'Goalposts for {what} must give numeric min and max.',
+        )
+    if not goalposts['max'] > goalposts['min']:
+        raise ValueError(
+            f'Goalposts for {what} must have max greater than min.',
+        )
+    return goalposts
+
+
 def normalise_indicator(item, index_name):
     """Resolve one configured indicator to a complete specification."""
     if isinstance(item, str):
@@ -540,21 +560,7 @@ def normalise_indicator(item, index_name):
             f"'{index_name}': use letters, digits and single underscores, "
             "starting with a letter (set 'name' to give one explicitly).",
         )
-    goalposts = item.get('goalposts')
-    if goalposts is not None:
-        try:
-            goalposts = {
-                'min': float(goalposts['min']),
-                'max': float(goalposts['max']),
-            }
-        except (KeyError, TypeError, ValueError):
-            raise ValueError(
-                f"Goalposts for '{variable}' must give numeric min and max.",
-            )
-        if not goalposts['max'] > goalposts['min']:
-            raise ValueError(
-                f"Goalposts for '{variable}' must have max greater than min.",
-            )
+    goalposts = _goalposts(item.get('goalposts'), f"'{variable}'")
     reference = item.get('reference')
     if reference is not None:
         reference = float(reference)
@@ -1081,6 +1087,13 @@ def expand_variants(name, spec, resolved):
             swapped['polarity'] = _polarity(
                 option['polarity'],
                 f"variant '{key}'",
+            )
+        # a swapped variable on other units needs goalposts of its own,
+        # as on the 0-100 scale, where every indicator must give them
+        if option.get('goalposts') is not None:
+            swapped['goalposts'] = _goalposts(
+                option['goalposts'],
+                f"variant '{key}' of composite index '{name}'",
             )
         _check_identifiers(derived)
         variants[variant_name] = derived
@@ -2402,7 +2415,13 @@ def compute(r, goalposts=None, write=True, plans=None):
             source = 'frozen goalposts'
         else:
             params = resolve_parameters([prepared], spec)
-            source = 'goalposts from this region'
+            # on the 0-100 scale every goalpost is given, so none comes from
+            # the region's own values
+            source = (
+                'fixed goalposts, 0-100'
+                if spec.get('scale') == '0-100'
+                else 'goalposts from this region'
+            )
         scores = score(prepared, spec, params)
         parts.append(scores)
         parameters[name] = params

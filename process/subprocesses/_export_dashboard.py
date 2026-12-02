@@ -3180,6 +3180,11 @@ INDEX_PREFIXES = (
     'walk_idx_',
     'ext_ndvi',
 )
+# Areas in km² keep six decimals, i.e. a square metre: at two, every Condesa lot
+# (a few hundred m²) was exported as 0 and every census block to the nearest
+# 10,000 m², which a popup could only misreport.  Areas are unique to each
+# feature, so the coarser rounding bought no deduplication in the tiles.
+AREA_COLUMNS = ('area_sqkm',)
 
 
 def round_expression(column, source='i', index_decimals=None):
@@ -3197,6 +3202,8 @@ def round_expression(column, source='i', index_decimals=None):
         )
     if column.startswith(INTEGER_PREFIXES):
         return f'ROUND({qualified}::numeric)::int AS "{column}"'
+    if column in AREA_COLUMNS:
+        return f'ROUND({qualified}::numeric, 6)::float8 AS "{column}"'
     if column.startswith(INDEX_PREFIXES):
         return f'ROUND({qualified}::numeric, 3)::float8 AS "{column}"'
     return f'ROUND({qualified}::numeric, 2)::float8 AS "{column}"'

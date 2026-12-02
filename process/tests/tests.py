@@ -4770,6 +4770,87 @@ series:
         )
         self.assertIs(ed.dashboard_text([]), ed.DEFAULT_TEXT)
 
+    def test_0_71_composite_variant_goalposts(self):
+        """A variant may give its swapped variable goalposts of its own.
+
+        On the 0-100 scale every indicator needs goalposts, and a variant's
+        swapped variable may be on other units (walkability as a rank, 0-1,
+        or as a sum of z-scores), so it must not inherit the replaced
+        indicator's.  Without goalposts it keeps the replaced indicator's.
+        """
+        import numpy as np
+        import pandas as pd
+        from subprocesses import _composite_index as ci
+
+        block = {
+            'idx': {
+                'method': 'ampi',
+                'scale': '0-100',
+                'indicators': [
+                    {
+                        'name': 'walk',
+                        'variable': 'w_rank',
+                        'polarity': 'positive',
+                        'goalposts': {'min': 0, 'max': 1},
+                    },
+                    {
+                        'name': 'parks',
+                        'variable': 'parks',
+                        'polarity': 'positive',
+                        'goalposts': {'min': 0, 'max': 1},
+                    },
+                ],
+                'variants': {
+                    'replace': 'walk',
+                    'options': {
+                        'z': {
+                            'variable': 'w_z',
+                            'goalposts': {'min': -6, 'max': 6},
+                        },
+                        'same': {'variable': 'w_rank_too'},
+                    },
+                },
+            },
+        }
+        specs = ci.normalise_config(block)
+        swapped = {
+            name: {i['id']: i for i in specs[name]['indicators']}['walk']
+            for name in ('idx', 'idx_z', 'idx_same')
+        }
+        self.assertEqual(swapped['idx']['goalposts'], {'min': 0, 'max': 1})
+        self.assertEqual(swapped['idx_z']['goalposts'], {'min': -6, 'max': 6})
+        self.assertEqual(swapped['idx_z']['variable'], 'w_z')
+        self.assertEqual(
+            swapped['idx_same']['goalposts'],
+            {'min': 0, 'max': 1},
+        )
+        # the variant is scored on its own goalposts: z = 0 is the midpoint
+        frame = pd.DataFrame({'walk': [0.0, 3.0, 9.0], 'parks': [0.5] * 3})
+        params = ci.resolve_parameters(frame, specs['idx_z'])
+        self.assertEqual(params['indicators']['walk']['reference'], 0.0)
+        scored = ci.score(frame, specs['idx_z'], params, prefix='')
+        np.testing.assert_allclose(
+            scored['idx_z__walk'],
+            [50.0, 75.0, 100.0],  # 9 is clipped to the goalpost at 6
+        )
+        # goalposts a variant gives are checked as an indicator's are
+        bad = {
+            'idx': {
+                **block['idx'],
+                'variants': {
+                    'replace': 'walk',
+                    'options': {
+                        'z': {
+                            'variable': 'w_z',
+                            'goalposts': {'min': 1, 'max': 1},
+                        },
+                    },
+                },
+            },
+        }
+        with self.assertRaises(ValueError):
+            ci.normalise_config(bad)
+
     def test_0_43_composite_index_helpers(self):
         """Transformations, polarity, domains and configuration checks."""
         import numpy as np
