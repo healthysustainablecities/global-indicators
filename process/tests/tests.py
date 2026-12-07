@@ -4851,6 +4851,70 @@ series:
         with self.assertRaises(ValueError):
             ci.normalise_config(bad)
 
+    def test_0_72_custom_sample_points_only(self):
+        """Custom sample points may replace those generated on the network.
+
+        'custom_sample_points_only' defaults to false (custom points are
+        analysed in addition to the network sample points), is accepted by
+        the region schema, and is refused without custom points to analyse.
+        """
+        import json
+
+        import jsonschema
+
+        setup = ghsci.Region._sampling_setup
+        default = setup(None, {'sampling': {'custom_sample_points': 'p.gpkg'}})
+        self.assertFalse(default['sampling']['custom_sample_points_only'])
+        self.assertTrue(
+            default['sampling']['custom_sample_points'].endswith('/p.gpkg'),
+        )
+        only = setup(
+            None,
+            {
+                'sampling': {
+                    'custom_sample_points': 'p.gpkg',
+                    'custom_sample_points_only': True,
+                },
+            },
+        )
+        self.assertTrue(only['sampling']['custom_sample_points_only'])
+        self.assertFalse(
+            setup(None, {})['sampling']['custom_sample_points_only'],
+        )
+        with self.assertRaises(ValueError):
+            setup(None, {'sampling': {'custom_sample_points_only': True}})
+        with open(
+            'configuration/regions/region-json-schema.json',
+            encoding='utf-8',
+        ) as f:
+            schema = json.load(f)
+        sampling = schema['properties']['sampling']
+        jsonschema.validate(
+            {
+                'custom_sample_points': 'p.gpkg',
+                'custom_sample_points_only': True,
+            },
+            sampling,
+        )
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate({'custom_sample_points_only': 'yes'}, sampling)
+        # the caution names the region and the measures it affects
+        caution = ghsci.custom_sample_points_only_caution('XX_Test')
+        for text in ('XX_Test', 'Walkability', 'Grid summaries', 'dismount'):
+            self.assertIn(text, caution)
+        # it is shown on loading a region, but not by each pipeline step
+        # (only _07 prints it, once, in the processing log)
+        from unittest import mock
+
+        with mock.patch.object(
+            sys,
+            'argv',
+            ['/home/ghsci/process/subprocesses/_11_neighbourhood_analysis.py'],
+        ):
+            self.assertTrue(ghsci._is_pipeline_step())
+        with mock.patch.object(sys, 'argv', ['ipykernel_launcher.py']):
+            self.assertFalse(ghsci._is_pipeline_step())
+
     def test_0_43_composite_index_helpers(self):
         """Transformations, polarity, domains and configuration checks."""
         import numpy as np

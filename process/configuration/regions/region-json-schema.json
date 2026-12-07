@@ -243,7 +243,11 @@
           },
           "custom_sample_points": {
             "type": ["string", "null"],
-            "description": "Optional path to a point layer (relative to the project data folder) of custom sample point locations to be analysed in addition to those generated along the network.  Points are associated with the nearest network edge within the configured snap tolerance."
+            "description": "Optional path to a point layer (relative to the project data folder) of custom sample point locations to be analysed in addition to those generated along the network (or instead of them, if 'custom_sample_points_only' is true).  Points are associated with the nearest network edge within the configured snap tolerance."
+          },
+          "custom_sample_points_only": {
+            "type": "boolean",
+            "description": "Set to true to analyse only the custom sample points, generating no sample points along the network (default: false).  Requires 'custom_sample_points'.  Indicators are then estimated only at the custom locations.  Walkability standardisation and grid and city summaries assume these cover the study region's residential areas (e.g. a complete set of residential address points); for a partial set, such as the addresses of study participants, they may not represent the study region as a whole."
           },
           "custom_sample_points_snap_tolerance": {
             "type": "number",

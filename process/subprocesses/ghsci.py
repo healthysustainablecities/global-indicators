@@ -572,6 +572,63 @@ def _warn_deprecated_parameters(r, codename) -> None:
         )
 
 
+def custom_sample_points_only_caution(codename) -> str:
+    """Caution on what analysing custom sample points only implies.
+
+    With 'sampling: custom_sample_points_only', the custom points are the
+    only sample points.  Values at each point are unaffected, but measures
+    standardised against, or summarised over, all sample points assume
+    that the sample points cover the region's residential areas, as those
+    generated along the network do.  That holds for a complete set of
+    residential address points, but not for a partial set such as the
+    addresses of study participants.
+    """
+    return (
+        f'\nCaution: {codename} is configured to analyse its custom sample '
+        "points only ('custom_sample_points_only').  Indicators estimated at "
+        'each point (access to and distance from destinations, population '
+        'and intersection density, linked indicators) are unaffected.  '
+        'Measures standardised against, or summarised over, all sample '
+        "points assume that the custom points cover the region's residential "
+        'areas, as the sample points otherwise generated along the network '
+        'do.  They may be representative if the custom points are, for '
+        'example, a complete set of residential address points, but may not '
+        'be accurate for a partial set, such as the addresses of study '
+        'participants:\n'
+        '  - Walkability (and any walkability variants) is standardised '
+        'against the custom points, so it describes each point relative to '
+        'the others analysed, rather than to the region as a whole.\n'
+        '  - Grid summaries include only cells containing a custom point, '
+        'each the mean of its points, and region summaries average those '
+        'cells, weighted by their whole population (pop_ measures) or '
+        'equally (unweighted measures).  Where the custom points do not '
+        'cover the region, these are neither estimates for the region nor '
+        'averages of the custom points (for which, take the mean of the '
+        'sample point indicators directly), and should not be reported as '
+        'either.\n'
+        '  - Cycling dismount priority credits each point with an equal share '
+        "of its grid cell's population, so a lone custom point carries the "
+        "whole cell's population.\n"
+        '  - In a series, timepoints whose custom points fall in different '
+        'grid cells will not align on the grid; compare them by custom '
+        'point or custom aggregation instead.\n'
+        'Where the custom points do not cover the region, also analyse it '
+        'without this option for results representing the region as a '
+        'whole.\n'
+    )
+
+
+def _is_pipeline_step() -> bool:
+    """Whether running as one of the analysis pipeline's step scripts.
+
+    Each step (e.g. _07_locate_origins_destinations.py) loads the region
+    afresh in its own process, so notices printed whenever a region loads
+    would otherwise repeat for every step in the processing log.
+    """
+    script = os.path.basename(sys.argv[0]) if sys.argv else ''
+    return script.startswith('_') and script.endswith('.py')
+
+
 def _resolve_openstreetmap_query(network_config):
     """Resolve the OSMnx custom filter query used to retrieve a network.
 
@@ -1868,6 +1925,11 @@ class Region:
         r = self._network_data_setup(r)
         _warn_deprecated_parameters(r, codename)
         r = self._sampling_setup(r)
+        if r['sampling']['custom_sample_points_only'] and not (
+            _is_pipeline_step()
+        ):
+            # the sampling step (_07) prints it once in the processing log
+            print(custom_sample_points_only_caution(codename))
         r['gpkg'] = f'{r["region_dir"]}/{codename}_{study_buffer}m_buffer.gpkg'
         r['point_summary'] = 'indicators_sample_points'
         r['grid_summary'] = self._setup_grid_summary(r)
@@ -1886,7 +1948,9 @@ class Region:
         it intersects areas with population data coverage.  The optional
         'sampling' configuration allows areas lacking population estimates
         (e.g. new developments post-dating a census) to also be sampled,
-        and/or user-defined custom sample point locations to be analysed.
+        and/or user-defined custom sample point locations to be analysed,
+        optionally in place of those generated along the network
+        ('custom_sample_points_only').
         """
         sampling = r.get('sampling') or {}
         unpopulated = sampling.get('sample_unpopulated_areas', False)
@@ -1904,6 +1968,16 @@ class Region:
             (int, float),
         ):
             sampling['custom_sample_points_snap_tolerance'] = 500
+        only = sampling.get('custom_sample_points_only', False) is True
+        if only and sampling['custom_sample_points'] is None:
+            raise ValueError(
+                "The sampling configuration sets 'custom_sample_points_only: "
+                "true', but no 'custom_sample_points' are configured, so "
+                'there would be no sample points to analyse.  Provide the '
+                'path to a custom sample point layer, or remove '
+                "'custom_sample_points_only'.",
+            )
+        sampling['custom_sample_points_only'] = only
         r['sampling'] = sampling
         return r
 
@@ -3383,20 +3457,6 @@ class Region:
         with self.engine.begin() as connection:
             for statement in sql:
                 connection.execute(text(statement))
-
-    def get_bbox_string(self, table: str = None) -> str:
-        """Return 'xmin ymin xmax ymax' extent of a database table's geometry (default: the buffered urban study region)."""
-        if table is None:
-            table = self.config['buffered_urban_study_region']
-        sql = f"""
-            SELECT ST_XMin(e), ST_YMin(e), ST_XMax(e), ST_YMax(e)
-            FROM (SELECT ST_Extent(geom) e FROM "{table}") t;
-            """
-        with self.engine.begin() as connection:
-            result = connection.execute(text(sql))
-            return ' '.join(
-                str(coord) for coord in [coords for coords in result][0]
-            )
 
     def raster_to_db(
         self,
