@@ -23,6 +23,20 @@ def nearest_node_locations(codename):
     sampling = r.config.get('sampling', {})
     sample_unpopulated = sampling.get('sample_unpopulated_areas', False)
     custom_sample_points = sampling.get('custom_sample_points')
+    # Analyse only the custom sample points (e.g. geocoded participant
+    # addresses), generating none along the network.  The network sampling
+    # query is still run, returning no rows, so that the table it creates has
+    # the column types the custom points are inserted into.
+    custom_only = (
+        sampling.get('custom_sample_points_only', False) is True
+        and custom_sample_points is not None
+    )
+    if custom_only:
+        print(
+            'Sampling has been configured to analyse the custom sample points only; no sample points will be generated along the network.',
+        )
+        print(ghsci.custom_sample_points_only_caution(r.codename))
+        sample_unpopulated = False
     if sample_unpopulated is True:
         # sample the full urban study region regardless of population coverage
         unpopulated_sampling_areas = 'urban_study_region'
@@ -50,6 +64,14 @@ def nearest_node_locations(codename):
         )"""
     else:
         additional_sampling_clause = ''
+    if custom_only:
+        network_sampling_clause = 'FALSE'
+    else:
+        network_sampling_clause = f"""EXISTS (
+            SELECT 1
+            FROM {r.config['population_grid']} p
+            WHERE ST_Intersects(geometries.geom, p.geom)
+        ){additional_sampling_clause}"""
     sql_queries = {}
     sql_queries[
         'Create sampling points along network at a regular interval'
@@ -81,11 +103,7 @@ def nearest_node_locations(codename):
             geometries.metres,
             ST_SetSRID(ST_MakePoint(ST_X(geometries.geom), ST_Y(geometries.geom)), {r.config['crs']['srid']}) AS geom
         FROM geometries
-        WHERE EXISTS (
-            SELECT 1
-            FROM {r.config['population_grid']} p
-            WHERE ST_Intersects(geometries.geom, p.geom)
-        ){additional_sampling_clause};
+        WHERE {network_sampling_clause};
         CREATE UNIQUE INDEX IF NOT EXISTS {points}_idx ON {points} (point_id);
         CREATE INDEX IF NOT EXISTS {points}_geom_idx ON {points} USING GIST (geom);
         """

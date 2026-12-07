@@ -1093,6 +1093,118 @@ DEFAULT_TEXT = {
     },
 }
 
+# The methods sentences that differ for an index reported on the 0-100 scale
+# against fixed goalposts (scale: '0-100'); dashboard_text() puts them in
+# place of DEFAULT_TEXT's, which describe scores relative to the reference.
+METHODS_TEXT_0_100 = {
+    'normalise': {
+        'es': (
+            'Cada indicador se reescala frente a metas fijas, Min y Max, '
+            'fijadas según lo que mide y no a partir de los valores de esta '
+            'región de estudio, con la normalización del Índice de '
+            'Mazziotta-Pareto Ajustado (AMPI; Mazziotta y Pareto 2018) y su '
+            'referencia en el punto medio entre ellas: un valor en Min (o '
+            'más allá) puntúa 0 y uno en Max (o más allá) puntúa 100, '
+            'invertido donde un valor menor es mejor, de modo que una '
+            'puntuación mayor siempre indica un entorno más vivible. Como las '
+            'metas son fijas, una puntuación significa lo mismo en cualquier '
+            'lugar y momento, y no es relativa al promedio de la región de '
+            'estudio.'
+        ),
+        'en': (
+            'Each indicator is re-scaled against fixed goalposts, Min and '
+            'Max, set for what it measures rather than from this study '
+            'region\'s values, using the normalisation of the Adjusted '
+            'Mazziotta-Pareto Index (AMPI; Mazziotta and Pareto 2018) with '
+            'its reference at their midpoint: a value at Min (or beyond it) '
+            'scores 0 and one at Max (or beyond it) scores 100, reversed '
+            'where lower values are better so that a higher score always '
+            'means more liveable. Because the goalposts are fixed, a score '
+            'means the same in any place and at any time, and is not '
+            'relative to the study region\'s average.'
+        ),
+    },
+    'aggregate': {
+        'es': (
+            'Dentro de cada dominio se calculan la media ponderada M y la '
+            'desviación estándar S de las puntuaciones de sus indicadores '
+            '(con pesos w que suman 1: iguales, salvo que se configure otra '
+            'cosa o que un indicador se comparta con otros dominios, en cuyo '
+            'caso cuenta sólo su parte). La puntuación es M − S·cv, donde '
+            'cv = S/M es su coeficiente de variación: la penalización S·cv '
+            'crece con el desequilibrio entre indicadores, de modo que un '
+            'perfil equilibrado puntúa más que uno desigual con la misma '
+            'media (De Muro, Mazziotta y Pareto 2011; forma ponderada de '
+            'Mazziotta y Pareto 2022). El índice se calcula igual a partir de '
+            'las puntuaciones de los dominios, sin volver a normalizarlas. '
+            'Como cv divide entre la media, estos cálculos se hacen en la '
+            'escala propia del AMPI, en la que 0 a 100 son 70 a 130 y toda '
+            'puntuación es positiva, y el resultado se expresa luego de 0 a '
+            '100. El índice queda entre 0 y 100, y llega a 100 sólo donde '
+            'todo indicador está en su meta superior.'
+        ),
+        'en': (
+            'Within each domain, the weighted mean M and standard deviation '
+            'S of its indicators\' scores are found (with weights w that sum '
+            'to 1: equal, unless configured otherwise or an indicator is '
+            'shared with other domains, when it counts only its share). The '
+            'score is M − S·cv, where cv = S/M is their coefficient of '
+            'variation: the penalty S·cv grows with the imbalance between '
+            'indicators, so that a balanced profile scores higher than an '
+            'uneven one with the same mean (De Muro, Mazziotta and Pareto '
+            '2011; weighted form, Mazziotta and Pareto 2022). The index is '
+            'calculated the same way from the domain scores, without '
+            'normalising them again. As cv divides by the mean, these are '
+            'calculated on the AMPI\'s own scale, on which 0 to 100 is 70 to '
+            '130 and every score is positive, and the result is then '
+            'expressed from 0 to 100. The index stays between 0 and 100, and '
+            'reaches 100 only where every indicator is at its upper goalpost.'
+        ),
+    },
+    'reading': {
+        'es': (
+            'En este tablero los valores se muestran en una escala de 0 a '
+            '100 frente a metas fijas: 0 donde todo indicador está en su meta '
+            'menos favorable (o más allá) y 100 donde todos están en la más '
+            'favorable. 50 corresponde a un lugar donde cada indicador está a '
+            'medio camino entre sus metas, no al promedio de la región de '
+            'estudio. Como se resta la penalización por desequilibrio, un '
+            'lugar llega a 100 sólo si todos sus indicadores llegan. Cada '
+            'indicador se observa a través de un enfoque (proximidad, '
+            'accesibilidad, densidad...).'
+        ),
+        'en': (
+            'This dashboard shows values on a scale from 0 to 100 against '
+            'fixed goalposts: 0 where every indicator is at (or beyond) its '
+            'least favourable goalpost and 100 where every one is at its '
+            'most favourable. 50 is a place where every indicator is midway '
+            'between its goalposts, not the study region\'s average. Because '
+            'the penalty for imbalance is subtracted, a place reaches 100 '
+            'only where every indicator does. Each indicator is seen through '
+            'a lens (proximity, accessibility, density...).'
+        ),
+    },
+}
+
+
+def dashboard_text(families):
+    """The viewer's sentence templates, for the indices being exported.
+
+    ``DEFAULT_TEXT`` describes scores relative to the reference.  Where every
+    composite index exported is reported on the 0-100 scale, its methods
+    sentences are replaced by ``METHODS_TEXT_0_100``'s.
+    """
+    scales = [
+        family['composite'].get('scale')
+        for family in families
+        if family.get('composite')
+    ]
+    if not scales or any(s != '0-100' for s in scales):
+        return DEFAULT_TEXT
+    text = dict(DEFAULT_TEXT)
+    text['methods'] = {**DEFAULT_TEXT['methods'], **METHODS_TEXT_0_100}
+    return text
+
 
 # Domains for destination layers that are not DENUE points_of_interest entries
 # (which declare their own ``domain``).
@@ -2599,6 +2711,30 @@ def composite_variants(specs, spec, available):
 COMPOSITE_DIFFERENCE_UNITS = (
     'points from the reference (0 = study region average)'
 )
+# the units of composite scores reported on the 0-100 scale (scale: '0-100')
+COMPOSITE_SCALE_UNITS = (
+    'score from 0 (every indicator at its lower goalpost) to 100 (every '
+    'indicator at its upper goalpost)'
+)
+# how a composite score's units and description are reworded when it is not
+# an index about 100: keyed by the reference value 0 (centre: 0), or 'scale'
+# for the 0-100 scale
+COMPOSITE_RELABEL = {
+    0: (
+        COMPOSITE_DIFFERENCE_UNITS,
+        (
+            ('(100 = reference)', '(0 = the study region average)'),
+            ('(100 = referencia)', '(0 = promedio de la región de estudio)'),
+        ),
+    ),
+    'scale': (
+        COMPOSITE_SCALE_UNITS,
+        (
+            ('(100 = reference)', '(0-100, against fixed goalposts)'),
+            ('(100 = referencia)', '(0-100, frente a metas fijas)'),
+        ),
+    ),
+}
 
 
 def apply_composite_labels(families, descriptions):
@@ -2626,8 +2762,16 @@ def apply_composite_labels(families, descriptions):
             if domain['column']:
                 named[domain['column']] = domain['label']
         # scores reported as differences from the reference are points from
-        # it, not an index about 100
-        if structure.get('reference_value') == 0:
+        # it, and scores on the 0-100 scale are read against fixed goalposts:
+        # neither is an index about 100
+        relabel = COMPOSITE_RELABEL.get(
+            (
+                'scale'
+                if structure.get('scale') == '0-100'
+                else structure.get('reference_value')
+            ),
+        )
+        if relabel:
             scored = (
                 [columns['index'], columns['mean']]
                 + [d['column'] for d in structure['domains'] if d['column']]
@@ -2641,23 +2785,18 @@ def apply_composite_labels(families, descriptions):
                 ]
                 scored += list((variant.get('domains') or {}).values())
                 scored += list((variant.get('indicators') or {}).values())
+            units, replacements = relabel
             for column in scored:
                 if column in descriptions:
                     described = descriptions[column]
-                    described['units'] = COMPOSITE_DIFFERENCE_UNITS
+                    described['units'] = units
                     for lang in ('en', 'es'):
                         if isinstance(described.get(lang), str):
-                            described[lang] = (
-                                described[lang]
-                                .replace(
-                                    '(100 = reference)',
-                                    '(0 = the study region average)',
+                            for old, new in replacements:
+                                described[lang] = described[lang].replace(
+                                    old,
+                                    new,
                                 )
-                                .replace(
-                                    '(100 = referencia)',
-                                    '(0 = promedio de la región de estudio)',
-                                )
-                            )
         # an indicator's score is written once, whatever domains it counts
         # towards, so it is named for the index rather than for a domain
         indicator_labels = {
@@ -2995,7 +3134,7 @@ def build_indicators(r, config, available):
         # written into the JavaScript so that the wording can be revised in the
         # site's own text.json without a code change or a re-export; see
         # DEFAULT_TEXT for the placeholders each one may use.
-        'text': DEFAULT_TEXT,
+        'text': dashboard_text(ordered),
         # the workshop's own typology, and the primary grouping in the viewer;
         # the analysis-derived domains remain as a secondary one
         'themes': [
@@ -3041,6 +3180,11 @@ INDEX_PREFIXES = (
     'walk_idx_',
     'ext_ndvi',
 )
+# Areas in km² keep six decimals, i.e. a square metre: at two, every Condesa lot
+# (a few hundred m²) was exported as 0 and every census block to the nearest
+# 10,000 m², which a popup could only misreport.  Areas are unique to each
+# feature, so the coarser rounding bought no deduplication in the tiles.
+AREA_COLUMNS = ('area_sqkm',)
 
 
 def round_expression(column, source='i', index_decimals=None):
@@ -3058,6 +3202,8 @@ def round_expression(column, source='i', index_decimals=None):
         )
     if column.startswith(INTEGER_PREFIXES):
         return f'ROUND({qualified}::numeric)::int AS "{column}"'
+    if column in AREA_COLUMNS:
+        return f'ROUND({qualified}::numeric, 6)::float8 AS "{column}"'
     if column.startswith(INDEX_PREFIXES):
         return f'ROUND({qualified}::numeric, 3)::float8 AS "{column}"'
     return f'ROUND({qualified}::numeric, 2)::float8 AS "{column}"'
@@ -4060,8 +4206,10 @@ def all_class_breaks(indicators, ranges, targets, configured, spreads=None):
             targets.get(column),
         )
         if column in composite:
-            breaks[column]['ramp'] = composite[column]['ramp']
-            breaks[column]['centre'] = composite[column]['centre']
+            # the 0-100 scale's fixed classes are sequential: no ramp to keep
+            for key in ('ramp', 'centre'):
+                if key in composite[column]:
+                    breaks[column][key] = composite[column][key]
     return breaks
 
 
